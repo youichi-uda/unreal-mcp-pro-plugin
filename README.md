@@ -208,6 +208,11 @@ The plugin integrates with 30+ Unreal Engine modules including:
 - **Gameplay:** AIModule, NavigationSystem, GameplayTags, EnhancedInput
 - **Tools:** AssetTools, AutomationController, SourceControl, PCG
 
+## Links
+
+- **Download (itch.io):** https://y1uda.itch.io/unreal-mcp-pro
+- **MCP Server:** https://github.com/youichi-uda/unreal-mcp-pro
+
 ## Contributing
 
 Contributions are welcome! Please open an issue or pull request.
@@ -336,6 +341,11 @@ AI アシスタント (Claude/GPT)
 - **プロトコル:** JSON-RPC 2.0
 - **再接続:** 自動（3 秒間隔）
 - **同時接続:** ポート範囲による複数 MCP サーバー対応
+
+## リンク
+
+- **ダウンロード (itch.io):** https://y1uda.itch.io/unreal-mcp-pro
+- **MCP サーバー:** https://github.com/youichi-uda/unreal-mcp-pro
 
 ## ライセンス
 
