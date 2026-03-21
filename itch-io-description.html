@@ -1,0 +1,87 @@
+<h2>What is Unreal MCP Pro?</h2>
+
+<p>Unreal MCP Pro is a <strong>C++ editor plugin + TypeScript MCP server</strong> that lets AI assistants (Claude, GPT, etc.) directly control <strong>Unreal Engine 5.7</strong> through the <a href="https://modelcontextprotocol.io/">Model Context Protocol</a>.</p>
+
+<p><strong>200+ command handlers across 39 categories</strong> — covering nearly every aspect of UE5 development.</p>
+
+<h2>What can it do?</h2>
+
+<table>
+<tr><th>Category</th><th>Examples</th></tr>
+<tr><td><strong>Level Design</strong></td><td>Spawn actors, set transforms, assign materials, build entire scenes via natural language</td></tr>
+<tr><td><strong>Blueprint</strong></td><td>Create Blueprints, compile, add components, set default values, add variables</td></tr>
+<tr><td><strong>Materials</strong></td><td>Create materials &amp; instances, set scalar/vector/texture parameters, assign to actors</td></tr>
+<tr><td><strong>Lighting &amp; Rendering</strong></td><td>Add point/spot/directional/rect lights, Lumen GI, Nanite, Virtual Shadow Maps, post-process</td></tr>
+<tr><td><strong>Animation</strong></td><td>Import animations, create AnimBP, blend spaces, montages</td></tr>
+<tr><td><strong>Niagara &amp; VFX</strong></td><td>Create particle systems/emitters, set parameters, activate</td></tr>
+<tr><td><strong>Sequencer</strong></td><td>Create level sequences, add tracks, keyframes, bind actors</td></tr>
+<tr><td><strong>Landscape &amp; Foliage</strong></td><td>Terrain creation, sculpting, layer painting, foliage placement</td></tr>
+<tr><td><strong>Editor Control</strong></td><td>PIE play/stop, viewport camera, screenshot capture, console commands, undo/redo</td></tr>
+<tr><td><strong>Assets</strong></td><td>Search, import, export, delete, rename content assets</td></tr>
+<tr><td><strong>Physics</strong></td><td>Simulation, constraints, collision presets &amp; responses</td></tr>
+<tr><td><strong>Navigation</strong></td><td>Build nav mesh, settings, path testing</td></tr>
+<tr><td><strong>PCG</strong></td><td>Create graphs, add nodes, generate procedural content</td></tr>
+<tr><td><strong>UI Widgets</strong></td><td>Create widget BPs, add children, set properties/bindings</td></tr>
+<tr><td><strong>And more...</strong></td><td>AI, audio, input, gameplay tags, GAS, testing, source control, Python scripting, batch operations</td></tr>
+</table>
+
+<h2>How it works</h2>
+
+<pre>
+AI Assistant (Claude / GPT)
+    ↕ MCP Protocol (stdio)
+MCP Server (Node.js / TypeScript)
+    ↕ WebSocket (JSON-RPC 2.0, port 6705-6709)
+UnrealMCPPro Plugin (C++)
+    ↕ Unreal Editor C++ API
+Unreal Engine 5.7
+</pre>
+
+<h2>39 Tool Categories</h2>
+
+<p>Actor (11) · Transform (5) · Component (6) · Blueprint (6) · Material (6) · Material Editor (5) · Lighting (6) · Level (6) · Editor (6) · Viewport (5) · Asset (6) · Static Mesh (5) · Skeletal Mesh (5) · Animation (6) · Physics (5) · Landscape (6) · Foliage (4) · Niagara (6) · Sequencer (7) · Audio (5) · AI (6) · Navigation (4) · PCG (5) · UI (5) · Input (5) · Gameplay (4) · Rendering (6) · Optimization (4) · Debug (3) · Batch (3) · Python (3) · Build (4) · Testing (4) · Undo (3) · Source Control (4) · Plugin (3) · Project (5) · World Partition (4) · Data Asset (5)</p>
+
+<h2>Quick Start</h2>
+
+<ol>
+<li>Clone the <a href="https://github.com/youichi-uda/unreal-mcp-pro-plugin">plugin repo</a> into <code>YourProject/Plugins/UnrealMCPPro/</code></li>
+<li>Build the project in Visual Studio</li>
+<li>Install &amp; start the MCP server (included in download): <code>npm install && npm run build && npm start</code></li>
+<li>Configure your MCP client (Claude Code, Claude Desktop, etc.) to connect</li>
+<li>Start talking to your AI — it now controls Unreal Engine!</li>
+</ol>
+
+<h2>Requirements</h2>
+
+<ul>
+<li>Unreal Engine 5.7+</li>
+<li>Node.js 18+</li>
+<li>A compatible MCP client (Claude Code, Claude Desktop, Cursor, etc.)</li>
+</ul>
+
+<h2>Links</h2>
+
+<ul>
+<li><strong>Plugin (Public / Free):</strong> <a href="https://github.com/youichi-uda/unreal-mcp-pro-plugin">github.com/youichi-uda/unreal-mcp-pro-plugin</a></li>
+</ul>
+
+<h2>License</h2>
+
+<p>MIT License — free for personal and commercial use.</p>
+
+<hr>
+
+<h2>Unreal MCP Pro とは？（日本語）</h2>
+
+<p>Unreal MCP Pro は、AI アシスタント（Claude、GPT など）が <a href="https://modelcontextprotocol.io/">Model Context Protocol (MCP)</a> を通じて <strong>Unreal Engine 5.7</strong> を直接操作できるようにする <strong>C++ エディタプラグイン + TypeScript MCP サーバー</strong>です。</p>
+
+<p><strong>39カテゴリ、200以上のコマンド</strong>で、アクター配置、マテリアル作成、ブループリント管理、Niagara、シーケンサー、ランドスケープ、フィジックスなど UE5 開発のほぼ全領域をカバーします。</p>
+
+<h3>主な機能</h3>
+
+<ul>
+<li><strong>AI レベルデザイン</strong> — 自然言語でアクター配置、マテリアル割り当て、シーン構築</li>
+<li><strong>ワークフロー自動化</strong> — ブループリント作成・コンパイル、アセット管理を自動化</li>
+<li><strong>完全なエディタ制御</strong> — PIE 再生/停止、ビューポートキャプチャ、Undo/Redo</li>
+<li><strong>プロダクション品質</strong> — WebSocket 自動再接続、JSON-RPC 2.0、堅牢なエラーハンドリング</li>
+</ul>

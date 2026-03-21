@@ -30,7 +30,7 @@
 ## Requirements
 
 - Unreal Engine 5.7+
-- A compatible MCP server (e.g., [unreal-mcp-pro](https://github.com/youichi-uda/unreal-mcp-pro) TypeScript server)
+- A compatible MCP server (included with the [itch.io download](https://y1uda.itch.io/unreal-mcp-pro))
 - Node.js 18+ (for the MCP server)
 
 ## Installation
@@ -211,7 +211,6 @@ The plugin integrates with 30+ Unreal Engine modules including:
 ## Links
 
 - **Download (itch.io):** https://y1uda.itch.io/unreal-mcp-pro
-- **MCP Server:** https://github.com/youichi-uda/unreal-mcp-pro
 
 ## Contributing
 
@@ -253,7 +252,7 @@ MIT License - see [LICENSE](LICENSE) for details.
 ## 必要環境
 
 - Unreal Engine 5.7 以上
-- 対応する MCP サーバー（例: [unreal-mcp-pro](https://github.com/youichi-uda/unreal-mcp-pro) TypeScript サーバー）
+- 対応する MCP サーバー（[itch.io](https://y1uda.itch.io/unreal-mcp-pro) からダウンロード）
 - Node.js 18+（MCP サーバー用）
 
 ## インストール
@@ -345,7 +344,6 @@ AI アシスタント (Claude/GPT)
 ## リンク
 
 - **ダウンロード (itch.io):** https://y1uda.itch.io/unreal-mcp-pro
-- **MCP サーバー:** https://github.com/youichi-uda/unreal-mcp-pro
 
 ## ライセンス
 
