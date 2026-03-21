@@ -1,0 +1,283 @@
+#include "Commands/MCPMaterialCommands.h"
+#include "Editor.h"
+#include "AssetToolsModule.h"
+#include "IAssetTools.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstance.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "MaterialEditingLibrary.h"
+#include "Components/MeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Factories/MaterialFactoryNew.h"
+#include "Factories/MaterialInstanceConstantFactoryNew.h"
+#include "ScopedTransaction.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "UObject/SavePackage.h"
+
+void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
+{
+    // -------------------------------------------------------------------------
+    // create_material
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("create_material"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE();
+        const FString AssetPath = GetStr(Params, TEXT("asset_path"), TEXT(""));
+        const FString AssetName = GetStr(Params, TEXT("asset_name"), TEXT(""));
+        if (AssetPath.IsEmpty()) throw std::runtime_error("asset_path is required");
+        if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
+
+        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+        UMaterialFactoryNew* Factory = NewObject<UMaterialFactoryNew>();
+
+        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UMaterial::StaticClass(), Factory);
+        if (!NewAsset) throw std::runtime_error("CreateAsset returned null for Material");
+
+        UMaterial* Mat = CastChecked<UMaterial>(NewAsset);
+
+        // Optionally set blend mode
+        const FString BlendMode = GetStr(Params, TEXT("blend_mode"), TEXT("opaque"));
+        if (BlendMode == TEXT("translucent"))    Mat->BlendMode = BLEND_Translucent;
+        else if (BlendMode == TEXT("masked"))    Mat->BlendMode = BLEND_Masked;
+        else if (BlendMode == TEXT("additive"))  Mat->BlendMode = BLEND_Additive;
+        else                                     Mat->BlendMode = BLEND_Opaque;
+
+        Mat->MarkPackageDirty();
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("asset_name"),   Mat->GetName());
+        Data->SetStringField(TEXT("package_name"), Mat->GetOutermost()->GetName());
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // create_material_instance
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("create_material_instance"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE();
+        const FString AssetPath    = GetStr(Params, TEXT("asset_path"),    TEXT(""));
+        const FString AssetName    = GetStr(Params, TEXT("asset_name"),    TEXT(""));
+        const FString ParentPath   = GetStr(Params, TEXT("parent_path"),   TEXT(""));
+        if (AssetPath.IsEmpty())  throw std::runtime_error("asset_path is required");
+        if (AssetName.IsEmpty())  throw std::runtime_error("asset_name is required");
+
+        UMaterial* ParentMat = nullptr;
+        if (!ParentPath.IsEmpty())
+        {
+            ParentMat = LoadObject<UMaterial>(nullptr, *ParentPath);
+            if (!ParentMat) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Parent material not found: %s"), *ParentPath)));
+        }
+
+        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+        UMaterialInstanceConstantFactoryNew* Factory = NewObject<UMaterialInstanceConstantFactoryNew>();
+        Factory->InitialParent = ParentMat;
+
+        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UMaterialInstanceConstant::StaticClass(), Factory);
+        if (!NewAsset) throw std::runtime_error("CreateAsset returned null for MaterialInstanceConstant");
+
+        UMaterialInstanceConstant* MIC = CastChecked<UMaterialInstanceConstant>(NewAsset);
+        MIC->MarkPackageDirty();
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("asset_name"),   MIC->GetName());
+        Data->SetStringField(TEXT("package_name"), MIC->GetOutermost()->GetName());
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // set_material_parameter
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("set_material_parameter"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE();
+        const FString MatPath   = GetStr(Params, TEXT("material_path"),   TEXT(""));
+        const FString ParamName = GetStr(Params, TEXT("parameter_name"),  TEXT(""));
+        const FString ParamType = GetStr(Params, TEXT("parameter_type"),  TEXT("scalar"));
+        if (MatPath.IsEmpty())   throw std::runtime_error("material_path is required");
+        if (ParamName.IsEmpty()) throw std::runtime_error("parameter_name is required");
+
+        UMaterialInstanceConstant* MIC = LoadObject<UMaterialInstanceConstant>(nullptr, *MatPath);
+        if (!MIC) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("MaterialInstanceConstant not found: %s"), *MatPath)));
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetMatParam", "MCP Set Material Parameter"));
+        MIC->Modify();
+
+        if (ParamType == TEXT("scalar"))
+        {
+            const float Value = GetFloat(Params, TEXT("value"), 0.f);
+            UMaterialEditingLibrary::SetMaterialInstanceScalarParameterValue(MIC, FName(*ParamName), Value);
+        }
+        else if (ParamType == TEXT("vector"))
+        {
+            FLinearColor Color(
+                GetFloat(Params, TEXT("r"), 1.f),
+                GetFloat(Params, TEXT("g"), 1.f),
+                GetFloat(Params, TEXT("b"), 1.f),
+                GetFloat(Params, TEXT("a"), 1.f));
+            UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(MIC, FName(*ParamName), Color);
+        }
+        else if (ParamType == TEXT("texture"))
+        {
+            const FString TexPath = GetStr(Params, TEXT("texture_path"), TEXT(""));
+            UTexture* Tex = LoadObject<UTexture>(nullptr, *TexPath);
+            if (!Tex) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Texture not found: %s"), *TexPath)));
+            UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MIC, FName(*ParamName), Tex);
+        }
+        else
+        {
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Unknown parameter_type: %s"), *ParamType)));
+        }
+
+        MIC->MarkPackageDirty();
+        return Success();
+    }));
+
+    // -------------------------------------------------------------------------
+    // get_material_info
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("get_material_info"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        const FString MatPath = GetStr(Params, TEXT("material_path"), TEXT(""));
+        if (MatPath.IsEmpty()) throw std::runtime_error("material_path is required");
+
+        UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, *MatPath);
+        if (!Mat) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Material not found: %s"), *MatPath)));
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("name"),         Mat->GetName());
+        Data->SetStringField(TEXT("package_name"), Mat->GetOutermost()->GetName());
+        Data->SetStringField(TEXT("class"),        Mat->GetClass()->GetName());
+
+        if (UMaterial* BaseMat = Cast<UMaterial>(Mat))
+        {
+            const TCHAR* BlendStr =
+                BaseMat->BlendMode == BLEND_Translucent ? TEXT("translucent") :
+                BaseMat->BlendMode == BLEND_Masked      ? TEXT("masked")      :
+                BaseMat->BlendMode == BLEND_Additive    ? TEXT("additive")    :
+                TEXT("opaque");
+            Data->SetStringField(TEXT("blend_mode"), BlendStr);
+            Data->SetBoolField  (TEXT("two_sided"),  BaseMat->TwoSided);
+        }
+
+        // Scalar parameters
+        TArray<FMaterialParameterInfo> ScalarInfos;
+        TArray<FGuid> ScalarGuids;
+        Mat->GetAllScalarParameterInfo(ScalarInfos, ScalarGuids);
+
+        TArray<TSharedPtr<FJsonValue>> ScalarArr;
+        for (const FMaterialParameterInfo& Info : ScalarInfos)
+        {
+            float Val = 0.f;
+            Mat->GetScalarParameterValue(Info, Val);
+            TSharedPtr<FJsonObject> P = MakeShared<FJsonObject>();
+            P->SetStringField(TEXT("name"),  Info.Name.ToString());
+            P->SetNumberField(TEXT("value"), Val);
+            ScalarArr.Add(MakeShared<FJsonValueObject>(P));
+        }
+        Data->SetArrayField(TEXT("scalar_parameters"), ScalarArr);
+
+        // Vector parameters
+        TArray<FMaterialParameterInfo> VecInfos;
+        TArray<FGuid> VecGuids;
+        Mat->GetAllVectorParameterInfo(VecInfos, VecGuids);
+
+        TArray<TSharedPtr<FJsonValue>> VecArr;
+        for (const FMaterialParameterInfo& Info : VecInfos)
+        {
+            FLinearColor Color;
+            Mat->GetVectorParameterValue(Info, Color);
+            TSharedPtr<FJsonObject> P = MakeShared<FJsonObject>();
+            P->SetStringField(TEXT("name"), Info.Name.ToString());
+            P->SetNumberField(TEXT("r"),    Color.R);
+            P->SetNumberField(TEXT("g"),    Color.G);
+            P->SetNumberField(TEXT("b"),    Color.B);
+            P->SetNumberField(TEXT("a"),    Color.A);
+            VecArr.Add(MakeShared<FJsonValueObject>(P));
+        }
+        Data->SetArrayField(TEXT("vector_parameters"), VecArr);
+
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // assign_material
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("assign_material"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE();
+        AActor* Actor       = RequireActor(GetStr(Params, TEXT("label")));
+        const FString MatPath  = GetStr(Params, TEXT("material_path"), TEXT(""));
+        const int32   SlotIdx  = GetInt (Params, TEXT("slot_index"),   0);
+        const FString CompName = GetStr (Params, TEXT("component_name"), TEXT(""));
+        if (MatPath.IsEmpty()) throw std::runtime_error("material_path is required");
+
+        UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, *MatPath);
+        if (!Mat) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Material not found: %s"), *MatPath)));
+
+        // Find mesh component
+        UMeshComponent* MeshComp = nullptr;
+        if (!CompName.IsEmpty())
+        {
+            TArray<UMeshComponent*> Comps;
+            Actor->GetComponents<UMeshComponent>(Comps);
+            for (UMeshComponent* C : Comps)
+            {
+                if (C && C->GetName() == CompName) { MeshComp = C; break; }
+            }
+        }
+        else
+        {
+            MeshComp = Actor->FindComponentByClass<UMeshComponent>();
+        }
+
+        if (!MeshComp) throw std::runtime_error("No MeshComponent found on actor");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AssignMaterial", "MCP Assign Material"));
+        MeshComp->Modify();
+        MeshComp->SetMaterial(SlotIdx, Mat);
+
+        return Success();
+    }));
+
+    // -------------------------------------------------------------------------
+    // list_materials
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("list_materials"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        const FString PathFilter    = GetStr (Params, TEXT("path_filter"),    TEXT(""));
+        const bool    bInstancesOnly = GetBool(Params, TEXT("instances_only"), false);
+
+        IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+
+        TArray<FAssetData> Assets;
+        if (bInstancesOnly)
+            AR.GetAssetsByClass(UMaterialInstanceConstant::StaticClass()->GetClassPathName(), Assets);
+        else
+            AR.GetAssetsByClass(UMaterial::StaticClass()->GetClassPathName(), Assets);
+
+        TArray<TSharedPtr<FJsonValue>> MatArr;
+        for (const FAssetData& A : Assets)
+        {
+            if (!PathFilter.IsEmpty() && !A.PackageName.ToString().Contains(PathFilter)) continue;
+
+            TSharedPtr<FJsonObject> M = MakeShared<FJsonObject>();
+            M->SetStringField(TEXT("name"),         A.AssetName.ToString());
+            M->SetStringField(TEXT("package_name"), A.PackageName.ToString());
+            M->SetStringField(TEXT("package_path"), A.PackagePath.ToString());
+            MatArr.Add(MakeShared<FJsonValueObject>(M));
+        }
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetArrayField (TEXT("materials"), MatArr);
+        Data->SetNumberField(TEXT("count"),     (double)MatArr.Num());
+        return SuccessWithData(Data);
+    }));
+}

@@ -1,0 +1,186 @@
+#include "Commands/MCPAudioCommands.h"
+#include "MCPCommandRouter.h"
+#include "Editor.h"
+#include "ScopedTransaction.h"
+#include "Components/AudioComponent.h"
+#include "Sound/SoundCue.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
+#include "AssetToolsModule.h"
+#include "Factories/SoundCueFactoryNew.h"
+#include "Factories/SoundAttenuationFactory.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "EngineUtils.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Kismet2/ComponentEditorUtils.h"
+
+void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
+{
+    // add_audio_component
+    Router->Register(TEXT("add_audio_component"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE();
+        const FString ActorLabel  = GetStr(Params, TEXT("label"), TEXT(""));
+        const FString SoundPath   = GetStr(Params, TEXT("sound_asset"), TEXT(""));
+        const FString CompName    = GetStr(Params, TEXT("component_name"), TEXT("AudioComponent"));
+        const bool    bAutoActivate = GetBool(Params, TEXT("auto_activate"), false);
+
+        if (ActorLabel.IsEmpty()) throw std::runtime_error("label is required");
+
+        AActor* Actor = RequireActor(ActorLabel);
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddAudioComp", "MCP Add Audio Component"));
+        Actor->Modify();
+
+        UAudioComponent* AudioComp = NewObject<UAudioComponent>(Actor, *CompName);
+        if (!AudioComp) throw std::runtime_error("Failed to create AudioComponent");
+
+        AudioComp->bAutoActivate = bAutoActivate;
+
+        // Load and assign sound asset if provided
+        if (!SoundPath.IsEmpty())
+        {
+            USoundBase* Sound = LoadObject<USoundBase>(nullptr, *SoundPath);
+            if (Sound)
+                AudioComp->SetSound(Sound);
+        }
+
+        AudioComp->RegisterComponent();
+        AudioComp->AttachToComponent(Actor->GetRootComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("actor_label"),     ActorLabel);
+        Data->SetStringField(TEXT("component_name"),  AudioComp->GetName());
+        if (!SoundPath.IsEmpty())
+            Data->SetStringField(TEXT("sound_asset"), SoundPath);
+        return SuccessWithData(Data);
+    }));
+
+    // create_sound_cue
+    Router->Register(TEXT("create_sound_cue"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE();
+        const FString AssetName = GetStr(Params, TEXT("asset_name"), TEXT(""));
+        const FString AssetPath = GetStr(Params, TEXT("asset_path"), TEXT("/Game/Audio"));
+
+        if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
+
+        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+        USoundCueFactoryNew* Factory = NewObject<USoundCueFactoryNew>();
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateSoundCue", "MCP Create Sound Cue"));
+        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, USoundCue::StaticClass(), Factory);
+        if (!NewAsset)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create SoundCue: %s"), *AssetName)));
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("asset_name"), AssetName);
+        Data->SetStringField(TEXT("asset_path"), NewAsset->GetPathName());
+        return SuccessWithData(Data);
+    }));
+
+    // set_attenuation
+    Router->Register(TEXT("set_attenuation"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        const FString ActorLabel = GetStr(Params, TEXT("label"), TEXT(""));
+        if (ActorLabel.IsEmpty()) throw std::runtime_error("label is required");
+
+        AActor* Actor = RequireActor(ActorLabel);
+
+        UAudioComponent* AC = Actor->FindComponentByClass<UAudioComponent>();
+        if (!AC) throw std::runtime_error("Actor has no AudioComponent");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetAttenuation", "MCP Set Attenuation"));
+        AC->Modify();
+
+        // Build an inline attenuation settings override
+        FSoundAttenuationSettings AttSettings;
+
+        if (HasParam(Params, TEXT("inner_radius")))
+        {
+            AttSettings.AttenuationShape = EAttenuationShape::Sphere;
+            AttSettings.AttenuationShapeExtents.X = GetFloat(Params, TEXT("inner_radius"), 400.f);
+        }
+        if (HasParam(Params, TEXT("falloff_distance")))
+        {
+            AttSettings.FalloffDistance = GetFloat(Params, TEXT("falloff_distance"), 3600.f);
+        }
+        if (HasParam(Params, TEXT("volume_attenuation")))
+        {
+            AttSettings.dBAttenuationAtMax = GetFloat(Params, TEXT("volume_attenuation"), -60.f);
+        }
+
+        AC->AdjustAttenuation(AttSettings);
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("actor_label"), ActorLabel);
+        Data->SetStringField(TEXT("component"),   AC->GetName());
+        return SuccessWithData(Data);
+    }));
+
+    // create_metasound
+    Router->Register(TEXT("create_metasound"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
+        R->SetBoolField(TEXT("success"), false);
+        R->SetStringField(TEXT("error"), TEXT("create_metasound: Creating MetaSound assets requires the MetasoundEditor module (UMetaSoundSourceFactory). Use the Content Browser: Audio > MetaSound Source, or Python: unreal.AssetToolsHelpers.get_asset_tools().create_asset()."));
+        return R;
+    }));
+
+    // get_audio_info
+    Router->Register(TEXT("get_audio_info"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        const FString ActorLabel = GetStr(Params, TEXT("label"), TEXT(""));
+        if (ActorLabel.IsEmpty()) throw std::runtime_error("label is required");
+
+        AActor* Actor = RequireActor(ActorLabel);
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("actor_label"), ActorLabel);
+        Data->SetStringField(TEXT("actor_class"), Actor->GetClass()->GetName());
+
+        TArray<TSharedPtr<FJsonValue>> AudioCompArr;
+        TArray<UActorComponent*> Components;
+        Actor->GetComponents(Components);
+
+        for (UActorComponent* Comp : Components)
+        {
+            UAudioComponent* AC = Cast<UAudioComponent>(Comp);
+            if (!AC) continue;
+
+            TSharedPtr<FJsonObject> ACData = MakeShared<FJsonObject>();
+            ACData->SetStringField(TEXT("component_name"), AC->GetName());
+            ACData->SetBoolField  (TEXT("is_active"),      AC->IsActive());
+            ACData->SetBoolField  (TEXT("auto_activate"),  AC->bAutoActivate);
+            ACData->SetNumberField(TEXT("volume_multiplier"), AC->VolumeMultiplier);
+            ACData->SetNumberField(TEXT("pitch_multiplier"),  AC->PitchMultiplier);
+
+            if (USoundBase* Sound = AC->Sound)
+            {
+                ACData->SetStringField(TEXT("sound_asset"), Sound->GetPathName());
+                ACData->SetStringField(TEXT("sound_name"),  Sound->GetName());
+                ACData->SetStringField(TEXT("sound_class"), Sound->GetClass()->GetName());
+            }
+
+            // Relative location
+            const FVector RelLoc = AC->GetRelativeLocation();
+            TSharedPtr<FJsonObject> LocObj = MakeShared<FJsonObject>();
+            LocObj->SetNumberField(TEXT("x"), RelLoc.X);
+            LocObj->SetNumberField(TEXT("y"), RelLoc.Y);
+            LocObj->SetNumberField(TEXT("z"), RelLoc.Z);
+            ACData->SetObjectField(TEXT("relative_location"), LocObj);
+
+            AudioCompArr.Add(MakeShared<FJsonValueObject>(ACData));
+        }
+
+        Data->SetArrayField (TEXT("audio_components"), AudioCompArr);
+        Data->SetNumberField(TEXT("component_count"),  (double)AudioCompArr.Num());
+        return SuccessWithData(Data);
+    }));
+}

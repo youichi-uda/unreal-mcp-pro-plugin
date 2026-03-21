@@ -1,0 +1,199 @@
+#include "Commands/MCPTestingCommands.h"
+#include "MCPCommandRouter.h"
+#include "Editor.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include "IAutomationControllerModule.h"
+#include "IAutomationControllerManager.h"
+#include "IAutomationReport.h"
+#include "Misc/Paths.h"
+#include "FileHelpers.h"
+#include <stdexcept>
+
+// Module-level cache for the most recent test run
+static FAutomationTestExecutionInfo GLastTestExecInfo;
+static FString GLastTestRunName;
+
+void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
+{
+    // -------------------------------------------------------------------------
+    // list_automation_tests
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("list_automation_tests"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        const FString Filter = GetStr(Params, TEXT("filter"), TEXT(""));
+
+        FAutomationTestFramework& Framework = FAutomationTestFramework::Get();
+
+        TArray<FAutomationTestInfo> TestInfoList;
+        Framework.GetValidTestNames(TestInfoList);
+
+        TArray<TSharedPtr<FJsonValue>> TestArr;
+        for (const FAutomationTestInfo& Info : TestInfoList)
+        {
+            const FString TestName = Info.GetTestName();
+
+            if (!Filter.IsEmpty() && !TestName.Contains(Filter, ESearchCase::IgnoreCase))
+                continue;
+
+            TSharedPtr<FJsonObject> T = MakeShared<FJsonObject>();
+            T->SetStringField(TEXT("name"),         TestName);
+            T->SetStringField(TEXT("display_name"), Info.GetDisplayName());
+            T->SetStringField(TEXT("parameter"),    Info.GetTestParameter());
+            T->SetNumberField(TEXT("flags"),        (double)Info.GetTestFlags());
+            TestArr.Add(MakeShared<FJsonValueObject>(T));
+        }
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetArrayField (TEXT("tests"), TestArr);
+        Data->SetNumberField(TEXT("count"), (double)TestArr.Num());
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // run_automation_test
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("run_automation_test"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        const FString TestName = GetStr(Params, TEXT("test_name"), TEXT(""));
+        if (TestName.IsEmpty()) throw std::runtime_error("test_name is required");
+
+        FAutomationTestFramework& Framework = FAutomationTestFramework::Get();
+
+        // Verify the test exists
+        TArray<FAutomationTestInfo> TestInfoList;
+        Framework.GetValidTestNames(TestInfoList);
+
+        bool bFound = false;
+        FString FullTestPath;
+        for (const FAutomationTestInfo& Info : TestInfoList)
+        {
+            if (Info.GetTestName() == TestName || Info.GetDisplayName() == TestName)
+            {
+                bFound = true;
+                FullTestPath = Info.GetTestName();
+                break;
+            }
+        }
+        if (!bFound)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Test not found: %s"), *TestName)));
+
+        GLastTestRunName = FullTestPath;
+        GLastTestExecInfo = FAutomationTestExecutionInfo();
+
+        // Start the test synchronously using the framework
+        Framework.StartTestByName(FullTestPath, 0);
+
+        // Stop and collect results
+        bool bPassed = false;
+        const bool bStopped = Framework.StopTest(GLastTestExecInfo);
+        if (bStopped)
+        {
+            bPassed = (GLastTestExecInfo.GetErrorTotal() == 0);
+        }
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("test_name"),    FullTestPath);
+        Data->SetBoolField  (TEXT("started"),      true);
+        Data->SetBoolField  (TEXT("stopped"),      bStopped);
+        Data->SetBoolField  (TEXT("passed"),       bPassed);
+        Data->SetNumberField(TEXT("error_count"),  (double)GLastTestExecInfo.GetErrorTotal());
+        Data->SetNumberField(TEXT("warning_count"),(double)GLastTestExecInfo.GetWarningTotal());
+
+        TArray<TSharedPtr<FJsonValue>> EntryArr;
+        for (const FAutomationExecutionEntry& Entry : GLastTestExecInfo.GetEntries())
+        {
+            TSharedPtr<FJsonObject> E = MakeShared<FJsonObject>();
+            E->SetStringField(TEXT("message"),  Entry.Event.Message);
+            E->SetStringField(TEXT("filename"), Entry.Filename);
+            E->SetNumberField(TEXT("line"),     (double)Entry.LineNumber);
+            EntryArr.Add(MakeShared<FJsonValueObject>(E));
+        }
+        Data->SetArrayField(TEXT("entries"), EntryArr);
+
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // get_test_results
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("get_test_results"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        TArray<TSharedPtr<FJsonValue>> EntryArr;
+        for (const FAutomationExecutionEntry& Entry : GLastTestExecInfo.GetEntries())
+        {
+            TSharedPtr<FJsonObject> E = MakeShared<FJsonObject>();
+            E->SetStringField(TEXT("message"),  Entry.Event.Message);
+            E->SetStringField(TEXT("filename"), Entry.Filename);
+            E->SetNumberField(TEXT("line"),     (double)Entry.LineNumber);
+            EntryArr.Add(MakeShared<FJsonValueObject>(E));
+        }
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("last_test"),    GLastTestRunName);
+        Data->SetNumberField(TEXT("error_count"),  (double)GLastTestExecInfo.GetErrorTotal());
+        Data->SetNumberField(TEXT("warning_count"),(double)GLastTestExecInfo.GetWarningTotal());
+        Data->SetBoolField  (TEXT("has_errors"),   GLastTestExecInfo.GetErrorTotal() > 0);
+        Data->SetArrayField (TEXT("entries"),      EntryArr);
+        Data->SetNumberField(TEXT("entry_count"),  (double)EntryArr.Num());
+
+        // If the automation controller module is loaded, expose any pending reports
+        if (FModuleManager::Get().IsModuleLoaded(TEXT("AutomationController")))
+        {
+            IAutomationControllerModule& CtrlModule =
+                FModuleManager::GetModuleChecked<IAutomationControllerModule>(TEXT("AutomationController"));
+            IAutomationControllerManagerRef Ctrl = CtrlModule.GetAutomationController();
+            const TArray<TSharedPtr<IAutomationReport>>& Reports = Ctrl->GetFilteredReports();
+
+            TArray<TSharedPtr<FJsonValue>> ReportArr;
+            for (const TSharedPtr<IAutomationReport>& Report : Reports)
+            {
+                if (!Report.IsValid()) continue;
+                TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
+                R->SetStringField(TEXT("name"),    Report->GetDisplayName());
+                R->SetBoolField  (TEXT("enabled"), Report->IsEnabled());
+                ReportArr.Add(MakeShared<FJsonValueObject>(R));
+            }
+            Data->SetArrayField(TEXT("controller_reports"), ReportArr);
+        }
+
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // run_functional_test
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("run_functional_test"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE(TEXT("run_functional_test"));
+
+        const FString MapPath = GetStr(Params, TEXT("map"), TEXT(""));
+        if (MapPath.IsEmpty()) throw std::runtime_error("map is required");
+
+        // Load the functional test map
+        const bool bLoaded = FEditorFileUtils::LoadMap(MapPath, false, true);
+        if (!bLoaded)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load map: %s"), *MapPath)));
+
+        if (!GEditor) throw std::runtime_error("GEditor not available");
+
+        // Start PIE so the AFunctionalTestingManager actors in the map run their tests
+        FRequestPlaySessionParams PIEParams;
+        PIEParams.WorldType = EPlaySessionWorldType::PlayInEditor;
+        GEditor->RequestPlaySession(PIEParams);
+
+        GLastTestRunName = MapPath;
+        GLastTestExecInfo = FAutomationTestExecutionInfo();
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("map"),    MapPath);
+        Data->SetBoolField  (TEXT("started"), true);
+        Data->SetStringField(TEXT("note"),
+            TEXT("PIE started for functional test. Use stop_pie after tests complete, then get_test_results."));
+        return SuccessWithData(Data);
+    }));
+}

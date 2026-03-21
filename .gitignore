@@ -1,0 +1,9 @@
+Binaries/
+Intermediate/
+DerivedDataCache/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
