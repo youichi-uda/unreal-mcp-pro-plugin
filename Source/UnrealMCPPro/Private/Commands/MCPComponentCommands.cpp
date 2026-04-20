@@ -144,6 +144,8 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString CompName = GetStr(Params, TEXT("component_name"), TEXT(""));
         if (CompName.IsEmpty()) throw std::runtime_error("component_name is required");
 
+        const FString PropertyFilter = GetStr(Params, TEXT("property"), TEXT(""));
+
         TArray<UActorComponent*> Components;
         Actor->GetComponents(Components);
 
@@ -159,6 +161,8 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         {
             FProperty* Prop = *PropIt;
             if (!Prop->HasAnyPropertyFlags(CPF_Edit)) continue;
+            if (!PropertyFilter.IsEmpty() && !Prop->GetName().Equals(PropertyFilter, ESearchCase::IgnoreCase))
+                continue;
 
             TSharedPtr<FJsonObject> P = MakeShared<FJsonObject>();
             P->SetStringField(TEXT("name"),     Prop->GetName());
@@ -172,6 +176,9 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
             PropArr.Add(MakeShared<FJsonValueObject>(P));
         }
+
+        if (!PropertyFilter.IsEmpty() && PropArr.Num() == 0)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Property not found on component: %s"), *PropertyFilter)));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField(TEXT("properties"), PropArr);

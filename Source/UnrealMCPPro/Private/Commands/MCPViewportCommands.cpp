@@ -266,17 +266,33 @@ void FMCPViewportCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         for (FColor& Pixel : Pixels)
             Pixel.A = 255;
 
+        // Optional resize to caller-specified dimensions
+        const int32 ReqWidth  = GetInt(Params, TEXT("width"),  0);
+        const int32 ReqHeight = GetInt(Params, TEXT("height"), 0);
+        int32 OutWidth  = VPWidth;
+        int32 OutHeight = VPHeight;
+        TArray<FColor> OutPixels = MoveTemp(Pixels);
+        if (ReqWidth > 0 && ReqHeight > 0 && (ReqWidth != VPWidth || ReqHeight != VPHeight))
+        {
+            TArray<FColor> Resized;
+            Resized.SetNumUninitialized(ReqWidth * ReqHeight);
+            FImageUtils::ImageResize(VPWidth, VPHeight, OutPixels, ReqWidth, ReqHeight, Resized, /*bLinearSpace=*/false);
+            OutPixels = MoveTemp(Resized);
+            OutWidth  = ReqWidth;
+            OutHeight = ReqHeight;
+        }
+
         // Compress to PNG
         TArray<uint8> PngData;
-        FImageUtils::ThumbnailCompressImageArray(VPWidth, VPHeight, Pixels, PngData);
+        FImageUtils::ThumbnailCompressImageArray(OutWidth, OutHeight, OutPixels, PngData);
 
         if (!FFileHelper::SaveArrayToFile(PngData, *FilePath))
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to save screenshot to: %s"), *FilePath)));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("file_path"), FilePath);
-        Data->SetNumberField(TEXT("width"),     (double)VPWidth);
-        Data->SetNumberField(TEXT("height"),    (double)VPHeight);
+        Data->SetNumberField(TEXT("width"),     (double)OutWidth);
+        Data->SetNumberField(TEXT("height"),    (double)OutHeight);
         Data->SetNumberField(TEXT("file_size"), (double)PngData.Num());
         return SuccessWithData(Data);
     }));
