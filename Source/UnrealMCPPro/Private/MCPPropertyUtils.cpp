@@ -63,9 +63,23 @@ namespace MCPPropertyUtils
 #if WITH_EDITOR
         Obj->PreEditChange(Prop);
 #endif
+        FProperty* const OuterProp = Prop;
         void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(Obj);
         bool bOk = false;
         FString Str;
+        // Wrapper structs such as FValueOrBBKey_Float (BT node values in 5.5+): a plain number/bool/string
+        // sets their DefaultValue member.
+        if (FStructProperty* SP = CastField<FStructProperty>(Prop))
+        {
+            FProperty* Inner = SP->Struct->FindPropertyByName(TEXT("DefaultValue"));
+            const bool bScalarJson = Value->Type == EJson::Number || Value->Type == EJson::Boolean
+                || (Value->Type == EJson::String && !Value->AsString().StartsWith(TEXT("(")));
+            if (Inner && bScalarJson)
+            {
+                Prop = Inner;
+                ValuePtr = Inner->ContainerPtrToValuePtr<void>(ValuePtr);
+            }
+        }
         const bool bIsTextLike = Prop->IsA<FStrProperty>() || Prop->IsA<FNameProperty>() || Prop->IsA<FTextProperty>();
         if (!bIsTextLike && Value->TryGetString(Str))
         {
@@ -80,7 +94,7 @@ namespace MCPPropertyUtils
                 Reason.IsEmpty() ? *FString::Printf(TEXT("value does not fit %s"), *Prop->GetCPPType()) : *Reason.ToString());
         }
 #if WITH_EDITOR
-        FPropertyChangedEvent Event(Prop, EPropertyChangeType::ValueSet);
+        FPropertyChangedEvent Event(OuterProp, EPropertyChangeType::ValueSet);
         Obj->PostEditChangeProperty(Event);
 #endif
         return bOk;

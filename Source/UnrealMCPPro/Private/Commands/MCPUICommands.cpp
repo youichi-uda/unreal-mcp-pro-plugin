@@ -36,8 +36,8 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UFactory* WBFactory = nullptr;
         for (UFactory* Factory : AssetTools.GetNewAssetFactories())
         {
-            if (Factory && Factory->GetSupportedClass() &&
-                Factory->GetSupportedClass()->IsChildOf(UWidgetBlueprint::StaticClass()))
+            // Exact class: subclasses (e.g. Editor Utility Widget) have their own factories
+            if (Factory && Factory->GetSupportedClass() == UWidgetBlueprint::StaticClass())
             {
                 WBFactory = Factory;
                 break;

@@ -21,6 +21,8 @@
 #include "Engine/SkeletalMesh.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/MeshComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "Components/SkeletalMeshComponent.h"
 
 void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
@@ -164,6 +166,22 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("actor_label"), NewActor->GetActorLabel());
         Data->SetStringField(TEXT("actor_path"),  NewActor->GetPathName());
         Data->SetStringField(TEXT("class"),       NewActor->GetClass()->GetName());
+        const FString MaterialPath = GetStr(Params, TEXT("material"));
+        if (!MaterialPath.IsEmpty())
+        {
+            UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, *MaterialPath);
+            if (!Mat) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Actor spawned but material not found: %s"), *MaterialPath)));
+            TInlineComponentArray<UMeshComponent*> Meshes;
+            NewActor->GetComponents(Meshes);
+            if (Meshes.Num() == 0) throw std::runtime_error("Actor spawned but it has no mesh component for the material");
+            for (UMeshComponent* MC : Meshes)
+            {
+                MC->Modify();
+                for (int32 Slot = 0; Slot < FMath::Max(1, MC->GetNumMaterials()); ++Slot)
+                    MC->SetMaterial(Slot, Mat);
+            }
+            Data->SetStringField(TEXT("material"), Mat->GetPathName());
+        }
         if (!TemplatePath.IsEmpty()) Data->SetStringField(TEXT("template"), TemplatePath);
         if (!AppliedMesh.IsEmpty())  Data->SetStringField(TEXT("mesh"), AppliedMesh);
         return SuccessWithData(Data);

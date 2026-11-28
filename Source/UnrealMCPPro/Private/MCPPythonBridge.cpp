@@ -76,20 +76,57 @@ namespace MCPPythonBridge
         Cmd.Flags              = EPythonCommandFlags::Unattended;
         const bool bOk = Py->ExecPythonCommandEx(Cmd);
         OutLog = MoveTemp(Cmd.LogOutput);
+        if (!bOk && !Cmd.CommandResult.IsEmpty())
+        {
+            // ExecuteFile mode reports the exception/traceback in CommandResult
+            FPythonLogOutputEntry Entry;
+            Entry.Type = EPythonLogOutputType::Error;
+            Entry.Output = Cmd.CommandResult;
+            OutLog.Add(Entry);
+        }
         return bOk;
     }
 
     bool ExecCode(const FString& Code, FString& OutOutput, FString& OutErrors)
     {
+        // Run the user code inside a wrapper that prints the traceback to stdout with a marker:
+        // the engine logs uncaught exceptions but does not return them in LogOutput.
+        FTCHARToUTF8 Utf8(*Code);
+        const FString CodeB64 = FBase64::Encode(TArray<uint8>((const uint8*)Utf8.Get(), Utf8.Length()));
+        const FString Wrapped = FString::Printf(
+            TEXT("import base64 as _mcp_b64, traceback as _mcp_tb\n")
+            TEXT("_mcp_src = _mcp_b64.b64decode('%s').decode('utf-8')\n")
+            TEXT("_mcp_ok = True\n")
+            TEXT("try:\n")
+            TEXT("    exec(compile(_mcp_src, '<mcp>', 'exec'), {'__name__': '__main__'})\n")
+            TEXT("except BaseException:\n")
+            TEXT("    _mcp_ok = False\n")
+            TEXT("    print('__MCP_PYERR__' + _mcp_tb.format_exc())\n")
+            TEXT("print('__MCP_PYDONE__' + str(_mcp_ok))\n"), *CodeB64);
+
         TArray<FPythonLogOutputEntry> Log;
-        const bool bOk = RunPython(Code, Log);
+        bool bOk = RunPython(Wrapped, Log);
+        bool bUserOk = true;
         for (const FPythonLogOutputEntry& Entry : Log)
         {
+            FString Text = Entry.Output;
+            int32 Idx = Text.Find(TEXT("__MCP_PYDONE__"));
+            if (Idx != INDEX_NONE)
+            {
+                bUserOk = Text.Mid(Idx + 14).TrimStartAndEnd() == TEXT("True");
+                continue;
+            }
+            Idx = Text.Find(TEXT("__MCP_PYERR__"));
+            if (Idx != INDEX_NONE)
+            {
+                OutErrors += Text.Mid(Idx + 13);
+                continue;
+            }
             FString& Dest = (Entry.Type == EPythonLogOutputType::Info) ? OutOutput : OutErrors;
-            Dest += Entry.Output;
-            if (!Entry.Output.EndsWith(TEXT("\n"))) Dest += TEXT("\n");
+            Dest += Text;
+            if (!Text.EndsWith(TEXT("\n"))) Dest += TEXT("\n");
         }
-        return bOk;
+        return bOk && bUserOk;
     }
 
     TSharedPtr<FJsonObject> RunTool(const FString& ToolName, const TSharedPtr<FJsonObject>& Params)

@@ -166,7 +166,17 @@ namespace MCPLandscapeHelpers
                 Data->SetNumberField(TEXT("vertices_y"), (double)(MaxY - MinY + 1));
             }
         }
-        const FBox Bounds = Landscape->GetComponentsBoundingBox(true);
+        FBox Bounds(ForceInit);
+        if (ULandscapeInfo* Info = Landscape->GetLandscapeInfo())
+        {
+            int32 MinX, MinY, MaxX, MaxY;
+            if (Info->GetLandscapeExtent(MinX, MinY, MaxX, MaxY))
+            {
+                const FTransform T = Landscape->LandscapeActorToWorld();
+                Bounds += T.TransformPosition(FVector(MinX, MinY, 0));
+                Bounds += T.TransformPosition(FVector(MaxX, MaxY, 0));
+            }
+        }
         Data->SetStringField(TEXT("bounds_min"), Bounds.Min.ToString());
         Data->SetStringField(TEXT("bounds_max"), Bounds.Max.ToString());
         return Data;

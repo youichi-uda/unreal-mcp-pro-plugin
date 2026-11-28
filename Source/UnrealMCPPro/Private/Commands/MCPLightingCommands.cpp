@@ -69,6 +69,21 @@ void FMCPLightingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (!NewLight) throw std::runtime_error("SpawnActor failed for light");
 
+        // Movable by default: projects with Lumen / static lighting disabled ignore Static lights
+        const FString Mobility = GetStr(Params, TEXT("mobility"), TEXT("Movable"));
+        if (USceneComponent* Root = NewLight->GetRootComponent())
+            Root->SetMobility(Mobility == TEXT("Static") ? EComponentMobility::Static
+                            : Mobility == TEXT("Stationary") ? EComponentMobility::Stationary : EComponentMobility::Movable);
+        if (ULightComponent* LC = NewLight->FindComponentByClass<ULightComponent>())
+        {
+            if (HasParam(Params, TEXT("intensity"))) LC->SetIntensity(GetFloat(Params, TEXT("intensity"), 1.f));
+            if (HasParam(Params, TEXT("r")) || HasParam(Params, TEXT("g")) || HasParam(Params, TEXT("b")))
+                LC->SetLightColor(FLinearColor(GetFloat(Params, TEXT("r"), 1.f), GetFloat(Params, TEXT("g"), 1.f), GetFloat(Params, TEXT("b"), 1.f)));
+            if (HasParam(Params, TEXT("cast_shadows"))) LC->SetCastShadows(GetBool(Params, TEXT("cast_shadows"), true));
+            if (ULocalLightComponent* Local = Cast<ULocalLightComponent>(LC))
+                if (HasParam(Params, TEXT("attenuation_radius"))) Local->SetAttenuationRadius(GetFloat(Params, TEXT("attenuation_radius"), 1000.f));
+        }
+
         // Set label
         const FString Label = GetStr(Params, TEXT("label"), TEXT(""));
         if (!Label.IsEmpty()) NewLight->SetActorLabel(Label);
@@ -79,6 +94,12 @@ void FMCPLightingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("actor_label"), NewLight->GetActorLabel());
         Data->SetStringField(TEXT("actor_path"),  NewLight->GetPathName());
         Data->SetStringField(TEXT("light_type"),  LightType);
+        Data->SetStringField(TEXT("mobility"),    Mobility);
+        if (ULightComponent* LC = NewLight->FindComponentByClass<ULightComponent>())
+        {
+            Data->SetNumberField(TEXT("intensity"), LC->Intensity);
+            Data->SetStringField(TEXT("color"), LC->GetLightColor().ToString());
+        }
         return SuccessWithData(Data);
     }));
 

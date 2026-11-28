@@ -10,6 +10,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Misc/Paths.h"
+#include "Misc/PackageName.h"
+#include "UObject/Package.h"
 
 void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -52,7 +54,33 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString MapPath = GetStr(Params, TEXT("map_path"), TEXT(""));
         if (MapPath.IsEmpty()) throw std::runtime_error("map_path is required");
 
-        const bool bSuccess = FEditorFileUtils::LoadMap(MapPath, /*bLoadAsTemplate=*/false, /*bShowProgress=*/true);
+        // Never let a "Save changes?" dialog block the editor
+        TArray<UPackage*> Dirty;
+        FEditorFileUtils::GetDirtyWorldPackages(Dirty);
+        if (Dirty.Num() > 0)
+        {
+            if (GetBool(Params, TEXT("save_current"), false))
+            {
+                if (!FEditorFileUtils::SaveDirtyPackages(false, true, false))
+                    throw std::runtime_error("Saving the current level failed");
+            }
+            else if (GetBool(Params, TEXT("discard_unsaved"), false))
+            {
+                for (UPackage* P : Dirty) if (P) P->SetDirtyFlag(false);
+            }
+            else
+            {
+                throw std::runtime_error("The current level has unsaved changes. Call save_level first, or pass save_current=true or discard_unsaved=true.");
+            }
+        }
+        FString PackageName = MapPath;
+        if (PackageName.EndsWith(TEXT(".umap"))) PackageName.LeftChopInline(5);
+        int32 Dot;
+        if (PackageName.FindChar(TEXT('.'), Dot)) PackageName.LeftInline(Dot);
+        if (!FPackageName::IsValidLongPackageName(PackageName) || !FPackageName::DoesPackageExist(PackageName))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Map not found: %s"), *MapPath)));
+        const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetMapPackageExtension());
+        const bool bSuccess = FEditorFileUtils::LoadMap(Filename, /*bLoadAsTemplate=*/false, /*bShowProgress=*/false);
         if (!bSuccess) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load map: %s"), *MapPath)));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
@@ -68,22 +96,36 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     {
         ThrowIfPIE();
         const bool bSaveAll = GetBool(Params, TEXT("save_all"), false);
+        FString Path = GetStr(Params, TEXT("path"), TEXT(""));
+        UWorld* World = GetEditorWorld();
+        if (!World) throw std::runtime_error("No editor world available");
 
-        bool bSuccess = false;
-        if (bSaveAll)
+        const FString CurrentPackage = World->GetOutermost()->GetName();
+        const bool bUntitled = FPackageName::IsTempPackage(CurrentPackage) || CurrentPackage.StartsWith(TEXT("/Temp/"));
+        if (Path.IsEmpty() && bUntitled)
+            throw std::runtime_error("This level has never been saved: pass path, e.g. /Game/Maps/MyLevel (no Save As dialog is opened)");
+
+        bool bSuccess = true;
+        if (!Path.IsEmpty())
         {
-            bSuccess = FEditorFileUtils::SaveDirtyPackages(
-                /*bPromptUserToSave=*/false,
-                /*bSaveMapPackages=*/true,
-                /*bSaveContentPackages=*/true);
+            if (Path.EndsWith(TEXT(".umap"))) Path.LeftChopInline(5);
+            if (!FPackageName::IsValidLongPackageName(Path))
+                throw std::runtime_error("path must be a long package name such as /Game/Maps/MyLevel");
+            const FString Filename = FPackageName::LongPackageNameToFilename(Path, FPackageName::GetMapPackageExtension());
+            bSuccess = FEditorFileUtils::SaveMap(World, Filename);
         }
         else
         {
             bSuccess = FEditorFileUtils::SaveCurrentLevel();
         }
+        if (bSuccess && bSaveAll)
+            bSuccess = FEditorFileUtils::SaveDirtyPackages(/*bPromptUserToSave=*/false, /*bSaveMapPackages=*/true, /*bSaveContentPackages=*/true);
 
         if (!bSuccess) throw std::runtime_error("Save level failed");
-        return Success();
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("level"), GetEditorWorld()->GetOutermost()->GetName());
+        Data->SetBoolField(TEXT("saved_all"), bSaveAll);
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
@@ -93,23 +135,73 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
         ThrowIfPIE();
-        const FString TemplatePath = GetStr(Params, TEXT("template_path"), TEXT(""));
+        FString Template = GetStr(Params, TEXT("template_path"), GetStr(Params, TEXT("template"), TEXT("Default")));
+        const FString SavePath = GetStr(Params, TEXT("path"), TEXT(""));
+        const bool bDiscard = GetBool(Params, TEXT("discard_unsaved"), false);
+        const bool bSaveCurrent = GetBool(Params, TEXT("save_current"), false);
 
-        bool bSuccess = false;
-        if (TemplatePath.IsEmpty())
+        // Never let a "Save changes?" dialog block the editor: decide up front.
+        TArray<UPackage*> Dirty;
+        FEditorFileUtils::GetDirtyWorldPackages(Dirty);
+        if (Dirty.Num() > 0)
         {
-            bSuccess = GEditor->Exec(GetEditorWorld(), TEXT("MAP NEW"));
+            if (bSaveCurrent)
+            {
+                if (!FEditorFileUtils::SaveDirtyPackages(false, true, false))
+                    throw std::runtime_error("Saving the current level failed (an untitled level needs save_level with a path first)");
+            }
+            else if (bDiscard)
+            {
+                for (UPackage* P : Dirty) if (P) P->SetDirtyFlag(false);
+            }
+            else
+            {
+                throw std::runtime_error("The current level has unsaved changes. Call save_level first, or pass save_current=true or discard_unsaved=true.");
+            }
+        }
+
+        static const TMap<FString, FString> Templates = {
+            { TEXT("default"),   TEXT("/Engine/Maps/Templates/Template_Default") },
+            { TEXT("basic"),     TEXT("/Engine/Maps/Templates/Template_Default") },
+            { TEXT("openworld"), TEXT("/Engine/Maps/Templates/OpenWorld") },
+            { TEXT("timeofday"), TEXT("/Engine/Maps/Templates/TimeOfDay_Default") },
+        };
+        const FString Key = Template.ToLower().Replace(TEXT(" "), TEXT(""));
+        bool bSuccess = false;
+        if (Key == TEXT("empty") || Key.IsEmpty())
+        {
+            bSuccess = GEditor->NewMap(false) != nullptr;
         }
         else
         {
-            bSuccess = FEditorFileUtils::LoadMap(TemplatePath, /*bLoadAsTemplate=*/true, /*bShowProgress=*/true);
+            const FString* Known = Templates.Find(Key);
+            const FString PackageName = Known ? *Known : Template;
+            if (!FPackageName::IsValidLongPackageName(PackageName) || !FPackageName::DoesPackageExist(PackageName))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Unknown level template '%s' (use Default, Empty, OpenWorld, TimeOfDay or a map package path)"), *Template)));
+            const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetMapPackageExtension());
+            bSuccess = FEditorFileUtils::LoadMap(Filename, /*bLoadAsTemplate=*/true, /*bShowProgress=*/false);
         }
-
         if (!bSuccess) throw std::runtime_error("new_level failed");
 
         UWorld* World = GetEditorWorld();
+        if (!SavePath.IsEmpty())
+        {
+            FString P = SavePath;
+            if (P.EndsWith(TEXT(".umap"))) P.LeftChopInline(5);
+            if (!FPackageName::IsValidLongPackageName(P)) throw std::runtime_error("path must be like /Game/Maps/MyLevel");
+            if (!FEditorFileUtils::SaveMap(World, FPackageName::LongPackageNameToFilename(P, FPackageName::GetMapPackageExtension())))
+                throw std::runtime_error("Level created but saving it to path failed");
+            World = GetEditorWorld();
+        }
+
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("map_name"), World->GetMapName());
+        Data->SetStringField(TEXT("package"),  World->GetOutermost()->GetName());
+        Data->SetStringField(TEXT("template"), Template);
+        Data->SetBoolField  (TEXT("world_partition"), World->GetWorldPartition() != nullptr);
+        int32 Actors = 0;
+        for (TActorIterator<AActor> It(World); It; ++It) ++Actors;
+        Data->SetNumberField(TEXT("actor_count"), (double)Actors);
         return SuccessWithData(Data);
     }));
 

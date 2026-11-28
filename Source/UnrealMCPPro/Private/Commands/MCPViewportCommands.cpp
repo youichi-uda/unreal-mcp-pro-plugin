@@ -17,7 +17,9 @@
 #include "ImageUtils.h"
 #include "HighResScreenshot.h"
 #include "ScopedTransaction.h"
+#include "Misc/ScopeExit.h"
 #include <stdexcept>
+#include "RenderingThread.h"
 
 // Helper to get (or find) the active level viewport client
 static FLevelEditorViewportClient* GetActiveViewportClient()
@@ -223,11 +225,23 @@ void FMCPViewportCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("capture_viewport"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        FLevelEditorViewportClient* VC = GetActiveViewportClient();
-        if (!VC) throw std::runtime_error("No active viewport client found");
-
-        FViewport* Viewport = VC->Viewport;
+        // During Play In Editor capture what the player sees; otherwise the level viewport.
+        FLevelEditorViewportClient* VC = nullptr;
+        FViewport* Viewport = (GEditor && GEditor->PlayWorld) ? GEditor->GetPIEViewport() : nullptr;
+        const bool bPIE = Viewport != nullptr;
+        if (!Viewport)
+        {
+            VC = GetActiveViewportClient();
+            if (!VC) throw std::runtime_error("No active viewport client found");
+            Viewport = VC->Viewport;
+        }
         if (!Viewport) throw std::runtime_error("Viewport is null");
+
+        // game_view (default true) hides editor icons, gizmos and collision wireframes
+        const bool bGameView = GetBool(Params, TEXT("game_view"), true);
+        const bool bPrevGameView = VC ? VC->IsInGameView() : false;
+        if (VC && bGameView != bPrevGameView) VC->SetGameView(bGameView);
+        ON_SCOPE_EXIT { if (VC && VC->IsInGameView() != bPrevGameView) VC->SetGameView(bPrevGameView); };
 
         // Determine output filename
         FString Filename = GetStr(Params, TEXT("filename"), TEXT(""));
@@ -247,7 +261,12 @@ void FMCPViewportCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!PF.DirectoryExists(*SaveDir))
             PF.CreateDirectoryTree(*SaveDir);
 
-        const FString FilePath = SaveDir / Filename;
+        const FString FilePath = FPaths::ConvertRelativePathToFull(SaveDir / Filename);
+
+        // Render a fresh frame so the capture reflects the latest edits
+        if (VC) VC->Invalidate();
+        Viewport->Draw();
+        FlushRenderingCommands();
 
         // Read pixels from the viewport
         TArray<FColor> Pixels;
@@ -267,8 +286,21 @@ void FMCPViewportCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Pixel.A = 255;
 
         // Optional resize to caller-specified dimensions
-        const int32 ReqWidth  = GetInt(Params, TEXT("width"),  0);
-        const int32 ReqHeight = GetInt(Params, TEXT("height"), 0);
+        // width/height: exact size; only one of them keeps the aspect ratio;
+        // neither: downscale to at most max_width (default 1280) for a compact image
+        int32 ReqWidth  = GetInt(Params, TEXT("width"),  0);
+        int32 ReqHeight = GetInt(Params, TEXT("height"), 0);
+        if (ReqWidth > 0 && ReqHeight <= 0) ReqHeight = FMath::Max(1, FMath::RoundToInt((double)ReqWidth * VPHeight / VPWidth));
+        else if (ReqHeight > 0 && ReqWidth <= 0) ReqWidth = FMath::Max(1, FMath::RoundToInt((double)ReqHeight * VPWidth / VPHeight));
+        else if (ReqWidth <= 0 && ReqHeight <= 0)
+        {
+            const int32 MaxW = GetInt(Params, TEXT("max_width"), 1280);
+            if (MaxW > 0 && VPWidth > MaxW)
+            {
+                ReqWidth = MaxW;
+                ReqHeight = FMath::Max(1, FMath::RoundToInt((double)MaxW * VPHeight / VPWidth));
+            }
+        }
         int32 OutWidth  = VPWidth;
         int32 OutHeight = VPHeight;
         TArray<FColor> OutPixels = MoveTemp(Pixels);
@@ -291,6 +323,7 @@ void FMCPViewportCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("file_path"), FilePath);
+        Data->SetStringField(TEXT("source"), bPIE ? TEXT("pie") : (bGameView ? TEXT("level_viewport_game_view") : TEXT("level_viewport")));
         Data->SetNumberField(TEXT("width"),     (double)OutWidth);
         Data->SetNumberField(TEXT("height"),    (double)OutHeight);
         Data->SetNumberField(TEXT("file_size"), (double)PngData.Num());

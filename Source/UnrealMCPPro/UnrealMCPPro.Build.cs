@@ -58,7 +58,8 @@ public class UnrealMCPPro : ModuleRules
             "PCG",                  // add_pcg_node / set_pcg_settings
             "NiagaraEditor",        // create/add Niagara systems and emitters
             "DataLayerEditor",      // set_actor_data_layer
-            "ImageWrapper"          // import_heightmap (PNG)
+            "ImageWrapper",         // import_heightmap (PNG)
+            "RenderCore"            // FlushRenderingCommands for fresh viewport captures
         });
 
     }

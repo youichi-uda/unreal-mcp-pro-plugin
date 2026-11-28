@@ -6,6 +6,9 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionMultiply.h"
 #include "MaterialEditingLibrary.h"
 #include "Components/MeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -44,11 +47,62 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         else if (BlendMode == TEXT("additive"))  Mat->BlendMode = BLEND_Additive;
         else                                     Mat->BlendMode = BLEND_Opaque;
 
+        // Optional PBR inputs, built as named parameters so material instances can override them
+        TArray<TSharedPtr<FJsonValue>> Inputs;
+        int32 NodeY = 0;
+        auto AddVector = [&](const TCHAR* Key, const TCHAR* ParamName, EMaterialProperty Prop, float Multiplier)
+        {
+            const FString Str = GetStr(Params, Key);
+            if (Str.IsEmpty()) return;
+            const FLinearColor Color = MCPTypeParser::ParseColor(Str);
+            UMaterialExpressionVectorParameter* VP = Cast<UMaterialExpressionVectorParameter>(
+                UMaterialEditingLibrary::CreateMaterialExpression(Mat, UMaterialExpressionVectorParameter::StaticClass(), -400, NodeY));
+            VP->ParameterName = ParamName;
+            VP->DefaultValue = Color;
+            UMaterialExpression* Out = VP;
+            if (Multiplier != 1.f)
+            {
+                UMaterialExpressionMultiply* Mul = Cast<UMaterialExpressionMultiply>(
+                    UMaterialEditingLibrary::CreateMaterialExpression(Mat, UMaterialExpressionMultiply::StaticClass(), -200, NodeY));
+                Mul->ConstB = Multiplier;
+                UMaterialEditingLibrary::ConnectMaterialExpressions(VP, TEXT(""), Mul, TEXT("A"));
+                Out = Mul;
+            }
+            UMaterialEditingLibrary::ConnectMaterialProperty(Out, TEXT(""), Prop);
+            Inputs.Add(MakeShared<FJsonValueString>(ParamName));
+            NodeY += 200;
+        };
+        auto AddScalar = [&](const TCHAR* Key, const TCHAR* ParamName, EMaterialProperty Prop)
+        {
+            if (!HasParam(Params, Key)) return;
+            UMaterialExpressionScalarParameter* SP = Cast<UMaterialExpressionScalarParameter>(
+                UMaterialEditingLibrary::CreateMaterialExpression(Mat, UMaterialExpressionScalarParameter::StaticClass(), -400, NodeY));
+            SP->ParameterName = ParamName;
+            SP->DefaultValue = GetFloat(Params, Key);
+            UMaterialEditingLibrary::ConnectMaterialProperty(SP, TEXT(""), Prop);
+            Inputs.Add(MakeShared<FJsonValueString>(ParamName));
+            NodeY += 150;
+        };
+        AddVector(TEXT("base_color"), TEXT("BaseColor"), MP_BaseColor, 1.f);
+        AddScalar(TEXT("metallic"),   TEXT("Metallic"),  MP_Metallic);
+        AddScalar(TEXT("roughness"),  TEXT("Roughness"), MP_Roughness);
+        AddScalar(TEXT("specular"),   TEXT("Specular"),  MP_Specular);
+        AddVector(TEXT("emissive_color"), TEXT("EmissiveColor"), MP_EmissiveColor,
+                  HasParam(Params, TEXT("emissive_strength")) ? GetFloat(Params, TEXT("emissive_strength")) : 1.f);
+        if (Mat->BlendMode == BLEND_Translucent || Mat->BlendMode == BLEND_Additive)
+            AddScalar(TEXT("opacity"), TEXT("Opacity"), MP_Opacity);
+        else if (Mat->BlendMode == BLEND_Masked)
+            AddScalar(TEXT("opacity"), TEXT("OpacityMask"), MP_OpacityMask);
+        if (GetBool(Params, TEXT("two_sided"), false)) Mat->TwoSided = true;
+
+        if (Inputs.Num() > 0) UMaterialEditingLibrary::RecompileMaterial(Mat);
         Mat->MarkPackageDirty();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset_name"),   Mat->GetName());
         Data->SetStringField(TEXT("package_name"), Mat->GetOutermost()->GetName());
+        Data->SetStringField(TEXT("asset_path"),   Mat->GetPathName());
+        Data->SetArrayField (TEXT("parameters"),   Inputs);
         return SuccessWithData(Data);
     }));
 
