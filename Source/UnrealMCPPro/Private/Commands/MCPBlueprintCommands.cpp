@@ -17,6 +17,200 @@
 #include "EdGraphSchema_K2.h"
 #include "Engine/InheritableComponentHandler.h"
 #include "GameFramework/Actor.h"
+#include "Components/PrimitiveComponent.h"
+#include "K2Node_Event.h"
+#include "K2Node_ComponentBoundEvent.h"
+#include "K2Node_CallFunction.h"
+#include "K2Node_VariableGet.h"
+#include "K2Node_VariableSet.h"
+#include "EdGraph/EdGraph.h"
+#include "EdGraph/EdGraphPin.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Kismet/KismetMathLibrary.h"
+#include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetStringLibrary.h"
+#include "Kismet/KismetTextLibrary.h"
+
+namespace MCPBPGraph
+{
+    static UBlueprint* LoadBP(const FString& Path)
+    {
+        if (Path.IsEmpty()) throw std::runtime_error("blueprint is required");
+        UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *Path);
+        if (!BP) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Blueprint not found: %s"), *Path)));
+        return BP;
+    }
+
+    static UEdGraph* EventGraph(UBlueprint* BP)
+    {
+        UEdGraph* G = FBlueprintEditorUtils::FindEventGraph(BP);
+        if (!G) throw std::runtime_error("Blueprint has no event graph");
+        return G;
+    }
+
+    static FString NodeId(const UEdGraphNode* N) { return N->GetName(); }
+
+    static UEdGraphNode* FindNode(UEdGraph* G, const FString& Id)
+    {
+        for (UEdGraphNode* N : G->Nodes)
+        {
+            if (!N) continue;
+            if (N->GetName() == Id || N->NodeGuid.ToString() == Id) return N;
+        }
+        for (UEdGraphNode* N : G->Nodes)
+        {
+            if (N && N->GetNodeTitle(ENodeTitleType::ListView).ToString().Equals(Id, ESearchCase::IgnoreCase)) return N;
+        }
+        throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Graph node '%s' not found (use get_blueprint_graph)"), *Id)));
+    }
+
+    static UEdGraphPin* FindPin(UEdGraphNode* N, const FString& Name, EEdGraphPinDirection Dir)
+    {
+        const FString Want = Name.Replace(TEXT(" "), TEXT(""));
+        for (UEdGraphPin* P : N->Pins)
+        {
+            if (!P || P->bHidden || P->Direction != Dir) continue;
+            if (P->PinName.ToString().Equals(Name, ESearchCase::IgnoreCase)
+                || P->GetDisplayName().ToString().Replace(TEXT(" "), TEXT("")).Equals(Want, ESearchCase::IgnoreCase))
+                return P;
+        }
+        // aliases for exec pins
+        if (Name.Equals(TEXT("exec"), ESearchCase::IgnoreCase) || Name.Equals(TEXT("execute"), ESearchCase::IgnoreCase) || Name.Equals(TEXT("then"), ESearchCase::IgnoreCase))
+            for (UEdGraphPin* P : N->Pins)
+                if (P && P->Direction == Dir && P->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec) return P;
+        return nullptr;
+    }
+
+    static UEdGraphPin* ExecOut(UEdGraphNode* N)
+    {
+        UEdGraphPin* First = nullptr;
+        for (UEdGraphPin* P : N->Pins)
+        {
+            if (!P || P->Direction != EGPD_Output || P->PinType.PinCategory != UEdGraphSchema_K2::PC_Exec) continue;
+            if (P->PinName == UEdGraphSchema_K2::PN_Then) return P;
+            if (!First) First = P;
+        }
+        return First;
+    }
+
+    static UEdGraphPin* ExecIn(UEdGraphNode* N)
+    {
+        for (UEdGraphPin* P : N->Pins)
+            if (P && P->Direction == EGPD_Input && P->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec) return P;
+        return nullptr;
+    }
+
+    static TSharedPtr<FJsonObject> DescribeNode(UEdGraphNode* N)
+    {
+        TSharedPtr<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("node"),  NodeId(N));
+        O->SetStringField(TEXT("title"), N->GetNodeTitle(ENodeTitleType::ListView).ToString());
+        O->SetStringField(TEXT("class"), N->GetClass()->GetName());
+        O->SetNumberField(TEXT("x"), N->NodePosX);
+        O->SetNumberField(TEXT("y"), N->NodePosY);
+        TArray<TSharedPtr<FJsonValue>> Pins;
+        for (UEdGraphPin* P : N->Pins)
+        {
+            if (!P || P->bHidden) continue;
+            TSharedPtr<FJsonObject> PO = MakeShared<FJsonObject>();
+            PO->SetStringField(TEXT("name"), P->PinName.ToString());
+            PO->SetStringField(TEXT("dir"),  P->Direction == EGPD_Input ? TEXT("in") : TEXT("out"));
+            FString Type = P->PinType.PinCategory.ToString();
+            if (P->PinType.PinSubCategoryObject.IsValid()) Type += TEXT(":") + P->PinType.PinSubCategoryObject->GetName();
+            PO->SetStringField(TEXT("type"), Type);
+            if (!P->DefaultValue.IsEmpty()) PO->SetStringField(TEXT("default"), P->DefaultValue);
+            if (P->DefaultObject) PO->SetStringField(TEXT("default"), P->DefaultObject->GetPathName());
+            TArray<TSharedPtr<FJsonValue>> Links;
+            for (UEdGraphPin* L : P->LinkedTo)
+                if (L && L->GetOwningNode()) Links.Add(MakeShared<FJsonValueString>(NodeId(L->GetOwningNode()) + TEXT(".") + L->PinName.ToString()));
+            if (Links.Num()) PO->SetArrayField(TEXT("linked_to"), Links);
+            Pins.Add(MakeShared<FJsonValueObject>(PO));
+        }
+        O->SetArrayField(TEXT("pins"), Pins);
+        return O;
+    }
+
+    static void SetPinDefaults(UEdGraphNode* N, const TSharedPtr<FJsonObject>& Values)
+    {
+        if (!Values.IsValid()) return;
+        const UEdGraphSchema_K2* K2 = GetDefault<UEdGraphSchema_K2>();
+        TArray<FString> Errors;
+        for (const auto& Pair : Values->Values)
+        {
+            const FString Key(*Pair.Key);
+            UEdGraphPin* Pin = FindPin(N, Key, EGPD_Input);
+            if (!Pin) { Errors.Add(FString::Printf(TEXT("no input pin '%s'"), *Key)); continue; }
+            FString Str;
+            bool B; double D;
+            if (Pair.Value->TryGetString(Str)) {}
+            else if (Pair.Value->TryGetBool(B)) Str = B ? TEXT("true") : TEXT("false");
+            else if (Pair.Value->TryGetNumber(D)) Str = FString::SanitizeFloat(D);
+            else { Errors.Add(FString::Printf(TEXT("pin '%s': use a string, number or bool"), *Key)); continue; }
+
+            if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class
+                || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject)
+            {
+                UObject* Obj = LoadObject<UObject>(nullptr, *Str);
+                if (!Obj) { Errors.Add(FString::Printf(TEXT("pin '%s': asset not found %s"), *Key, *Str)); continue; }
+                K2->TrySetDefaultObject(*Pin, Obj);
+            }
+            else
+            {
+                K2->TrySetDefaultValue(*Pin, Str);
+            }
+        }
+        if (Errors.Num())
+            throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Node added but pin values failed: ") + FString::Join(Errors, TEXT("; ")))));
+    }
+
+    /** Function by "Class.Function" or bare name; searches self, the target component class and common libraries. */
+    static UFunction* ResolveFunction(const FString& InName, UClass* SelfClass, UClass* TargetClass)
+    {
+        FString ClassName, FuncName = InName;
+        InName.Split(TEXT("."), &ClassName, &FuncName);
+        TArray<UClass*> Classes;
+        if (!ClassName.IsEmpty())
+        {
+            UClass* C = FindFirstObject<UClass>(*ClassName, EFindFirstObjectOptions::NativeFirst);
+            if (!C && ClassName.StartsWith(TEXT("U"))) C = FindFirstObject<UClass>(*ClassName.Mid(1), EFindFirstObjectOptions::NativeFirst);
+            if (!C) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Class not found: %s"), *ClassName)));
+            Classes.Add(C);
+        }
+        else
+        {
+            if (TargetClass) Classes.Add(TargetClass);
+            if (SelfClass) Classes.Add(SelfClass);
+            Classes.Append({ UKismetSystemLibrary::StaticClass(), UGameplayStatics::StaticClass(), UKismetMathLibrary::StaticClass(),
+                             UKismetStringLibrary::StaticClass(), UKismetTextLibrary::StaticClass() });
+        }
+        for (UClass* C : Classes)
+        {
+            for (const FString& Candidate : { FuncName, TEXT("K2_") + FuncName })
+            {
+                if (UFunction* Fn = C->FindFunctionByName(FName(*Candidate)))
+                    if (Fn->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure)) return Fn;
+            }
+        }
+        throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+            TEXT("Blueprint-callable function '%s' not found. Use Class.Function (e.g. KismetSystemLibrary.PrintString, Actor.K2_DestroyActor, SceneComponent.K2_SetRelativeRotation)"), *InName)));
+    }
+
+    static void PlaceAfter(UEdGraph* G, UEdGraphNode* N, UEdGraphNode* Prev, const FString& Pos)
+    {
+        TArray<float> XY = MCPTypeParser::ExtractNumbers(Pos);
+        if (XY.Num() >= 2) { N->NodePosX = (int32)XY[0]; N->NodePosY = (int32)XY[1]; return; }
+        if (Prev) { N->NodePosX = Prev->NodePosX + 320; N->NodePosY = Prev->NodePosY; return; }
+        int32 MaxY = 0;
+        for (UEdGraphNode* O : G->Nodes) if (O && O != N) MaxY = FMath::Max(MaxY, O->NodePosY);
+        N->NodePosX = 0; N->NodePosY = MaxY + 250;
+    }
+
+    static void Link(UEdGraph* G, UEdGraphPin* A, UEdGraphPin* B, const TCHAR* What)
+    {
+        if (!A || !B || !G->GetSchema()->TryCreateConnection(A, B))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Could not connect %s (incompatible or missing pins)"), What)));
+    }
+}
 
 void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -186,6 +380,24 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
                     TEXT("Component '%s' not found in Blueprint '%s' (checked SCS, parent Blueprints and native components)"),
                     *ComponentName, *BPPath)));
+        }
+
+        // Collision profile lives inside BodyInstance; expose it under friendly names
+        if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Target))
+        {
+            if (PropName.Equals(TEXT("CollisionProfileName"), ESearchCase::IgnoreCase) || PropName.Equals(TEXT("collision_profile"), ESearchCase::IgnoreCase)
+                || PropName.Equals(TEXT("CollisionProfile"), ESearchCase::IgnoreCase))
+            {
+                Prim->Modify();
+                Prim->SetCollisionProfileName(FName(*PropValue));
+                FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
+                TSharedPtr<FJsonObject> CData = MakeShared<FJsonObject>();
+                CData->SetStringField(TEXT("property"), TEXT("CollisionProfileName"));
+                CData->SetStringField(TEXT("value"), Prim->GetCollisionProfileName().ToString());
+                CData->SetStringField(TEXT("target"), Target->GetName());
+                CData->SetStringField(TEXT("target_kind"), TargetKind);
+                return SuccessWithData(CData);
+            }
         }
 
         FProperty* Prop = Target->GetClass()->FindPropertyByName(FName(*PropName));
@@ -396,6 +608,192 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Data->SetStringField(TEXT("pin_sub_category_object"), PinType.PinSubCategoryObject->GetPathName());
         Data->SetStringField(TEXT("default_value"), AppliedDefault);
         Data->SetBoolField  (TEXT("compiled"),      BP->Status != BS_Error);
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // add_blueprint_event: BeginPlay/Tick/overlap events, or component-bound events
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("add_blueprint_event"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        using namespace MCPBPGraph;
+        ThrowIfPIE();
+        UBlueprint* BP = LoadBP(GetStr(Params, TEXT("blueprint")));
+        UEdGraph* G = EventGraph(BP);
+        const FString Event = GetStr(Params, TEXT("event"));
+        const FString Comp  = GetStr(Params, TEXT("component"));
+        if (Event.IsEmpty()) throw std::runtime_error("event is required");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBPEvent", "MCP Add Blueprint Event"));
+        BP->Modify(); G->Modify();
+        UEdGraphNode* Node = nullptr;
+        if (!Comp.IsEmpty())
+        {
+            if (!BP->SkeletonGeneratedClass) FKismetEditorUtilities::CompileBlueprint(BP);
+            FObjectProperty* CompProp = FindFProperty<FObjectProperty>(BP->SkeletonGeneratedClass, FName(*Comp));
+            if (!CompProp) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Component variable '%s' not found (compile the Blueprint after adding components)"), *Comp)));
+            UObject* Template = nullptr;
+            if (BP->SimpleConstructionScript)
+                for (USCS_Node* SN : BP->SimpleConstructionScript->GetAllNodes())
+                    if (SN && SN->GetVariableName() == FName(*Comp)) Template = SN->ComponentTemplate;
+            if (!Template) Template = CompProp->PropertyClass->GetDefaultObject();
+            const FName EventName(*(Event.StartsWith(TEXT("On")) ? Event : TEXT("OnComponent") + Event));
+            if (!FindFProperty<FMulticastDelegateProperty>(CompProp->PropertyClass, EventName))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no event %s (e.g. OnComponentBeginOverlap, OnComponentEndOverlap, OnComponentHit, OnClicked)"),
+                    *CompProp->PropertyClass->GetName(), *EventName.ToString())));
+            if (!FKismetEditorUtilities::FindBoundEventForComponent(BP, EventName, CompProp->GetFName()))
+                FKismetEditorUtilities::CreateNewBoundEventForComponent(Template, EventName, BP, CompProp, false);
+            Node = const_cast<UK2Node_ComponentBoundEvent*>(FKismetEditorUtilities::FindBoundEventForComponent(BP, EventName, CompProp->GetFName()));
+        }
+        else
+        {
+            static const TMap<FString, FName> Aliases = {
+                { TEXT("beginplay"), TEXT("ReceiveBeginPlay") }, { TEXT("tick"), TEXT("ReceiveTick") },
+                { TEXT("actorbeginoverlap"), TEXT("ReceiveActorBeginOverlap") }, { TEXT("actorendoverlap"), TEXT("ReceiveActorEndOverlap") },
+                { TEXT("hit"), TEXT("ReceiveHit") }, { TEXT("destroyed"), TEXT("ReceiveDestroyed") },
+                { TEXT("endplay"), TEXT("ReceiveEndPlay") }, { TEXT("anydamage"), TEXT("ReceiveAnyDamage") },
+            };
+            const FName* A = Aliases.Find(Event.ToLower().Replace(TEXT(" "), TEXT("")));
+            const FName FuncName = A ? *A : FName(*Event);
+            UClass* Owner = nullptr;
+            for (UClass* C = BP->ParentClass; C; C = C->GetSuperClass())
+                if (C->FindFunctionByName(FuncName, EIncludeSuperFlag::ExcludeSuper)) { Owner = C; }
+            if (!Owner) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Event '%s' not found on %s (BeginPlay, Tick, ActorBeginOverlap, ActorEndOverlap, Hit, Destroyed, EndPlay, AnyDamage)"),
+                *Event, BP->ParentClass ? *BP->ParentClass->GetName() : TEXT("?"))));
+            int32 PosY = 0;
+            for (UEdGraphNode* O : G->Nodes) if (O) PosY = FMath::Max(PosY, O->NodePosY + 250);
+            Node = FKismetEditorUtilities::AddDefaultEventNode(BP, G, FuncName, Owner, PosY);
+        }
+        if (!Node) throw std::runtime_error("Failed to create the event node");
+        FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+        return SuccessWithData(DescribeNode(Node));
+    }));
+
+    // -------------------------------------------------------------------------
+    // add_blueprint_function_node: call a function, optionally on a component, chained after a node
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("add_blueprint_function_node"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        using namespace MCPBPGraph;
+        ThrowIfPIE();
+        UBlueprint* BP = LoadBP(GetStr(Params, TEXT("blueprint")));
+        UEdGraph* G = EventGraph(BP);
+        const FString Target = GetStr(Params, TEXT("target"));
+        if (!BP->SkeletonGeneratedClass) FKismetEditorUtilities::CompileBlueprint(BP);
+
+        FObjectProperty* TargetProp = nullptr;
+        if (!Target.IsEmpty())
+        {
+            TargetProp = FindFProperty<FObjectProperty>(BP->SkeletonGeneratedClass, FName(*Target));
+            if (!TargetProp) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Target variable/component '%s' not found (compile after adding components)"), *Target)));
+        }
+        UFunction* Fn = ResolveFunction(GetStr(Params, TEXT("function")), BP->SkeletonGeneratedClass, TargetProp ? TargetProp->PropertyClass.Get() : nullptr);
+
+        UEdGraphNode* Prev = HasParam(Params, TEXT("exec_from")) ? FindNode(G, GetStr(Params, TEXT("exec_from"))) : nullptr;
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBPCall", "MCP Add Blueprint Function Node"));
+        BP->Modify(); G->Modify();
+        FGraphNodeCreator<UK2Node_CallFunction> Creator(*G);
+        UK2Node_CallFunction* Call = Creator.CreateNode(false);
+        Call->SetFromFunction(Fn);
+        PlaceAfter(G, Call, Prev, GetStr(Params, TEXT("position")));
+        Creator.Finalize();
+
+        if (TargetProp)
+        {
+            FGraphNodeCreator<UK2Node_VariableGet> GetCreator(*G);
+            UK2Node_VariableGet* Get = GetCreator.CreateNode(false);
+            Get->VariableReference.SetSelfMember(TargetProp->GetFName());
+            Get->NodePosX = Call->NodePosX - 200; Get->NodePosY = Call->NodePosY + 160;
+            GetCreator.Finalize();
+            UEdGraphPin* SelfPin = Call->FindPin(UEdGraphSchema_K2::PN_Self);
+            UEdGraphPin* ValPin = nullptr;
+            for (UEdGraphPin* P : Get->Pins) if (P && P->Direction == EGPD_Output) { ValPin = P; break; }
+            Link(G, ValPin, SelfPin, TEXT("the target to the call"));
+        }
+        if (Prev)
+        {
+            UEdGraphPin* In = ExecIn(Call);
+            if (!In) throw std::runtime_error("This function is pure (no exec pin); connect its output with connect_blueprint_pins instead of exec_from");
+            UEdGraphPin* Out = HasParam(Params, TEXT("exec_pin")) ? FindPin(Prev, GetStr(Params, TEXT("exec_pin")), EGPD_Output) : ExecOut(Prev);
+            if (Out) Out->BreakAllPinLinks();
+            Link(G, Out, In, TEXT("exec_from"));
+        }
+        const TSharedPtr<FJsonObject>* Pins = nullptr;
+        if (Params->TryGetObjectField(TEXT("pins"), Pins) && Pins) SetPinDefaults(Call, *Pins);
+
+        FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
+        TSharedPtr<FJsonObject> Data = DescribeNode(Call);
+        Data->SetStringField(TEXT("function"), Fn->GetOuterUClass()->GetName() + TEXT(".") + Fn->GetName());
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // connect_blueprint_pins
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("connect_blueprint_pins"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        using namespace MCPBPGraph;
+        ThrowIfPIE();
+        UBlueprint* BP = LoadBP(GetStr(Params, TEXT("blueprint")));
+        UEdGraph* G = EventGraph(BP);
+        UEdGraphNode* From = FindNode(G, GetStr(Params, TEXT("from_node")));
+        UEdGraphNode* To   = FindNode(G, GetStr(Params, TEXT("to_node")));
+        const FString FromPin = GetStr(Params, TEXT("from_pin"), TEXT("then"));
+        const FString ToPin   = GetStr(Params, TEXT("to_pin"),   TEXT("execute"));
+        UEdGraphPin* A = FindPin(From, FromPin, EGPD_Output);
+        UEdGraphPin* B = FindPin(To,   ToPin,   EGPD_Input);
+        if (!A) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Output pin '%s' not found on %s"), *FromPin, *NodeId(From))));
+        if (!B) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Input pin '%s' not found on %s"), *ToPin, *NodeId(To))));
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "ConnectBPPins", "MCP Connect Blueprint Pins"));
+        BP->Modify(); G->Modify();
+        Link(G, A, B, TEXT("the pins"));
+        FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("from"), NodeId(From) + TEXT(".") + A->PinName.ToString());
+        Data->SetStringField(TEXT("to"),   NodeId(To) + TEXT(".") + B->PinName.ToString());
+        return SuccessWithData(Data);
+    }));
+
+    // -------------------------------------------------------------------------
+    // set_blueprint_pin_value
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("set_blueprint_pin_value"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        using namespace MCPBPGraph;
+        ThrowIfPIE();
+        UBlueprint* BP = LoadBP(GetStr(Params, TEXT("blueprint")));
+        UEdGraph* G = EventGraph(BP);
+        UEdGraphNode* N = FindNode(G, GetStr(Params, TEXT("node")));
+        const TSharedPtr<FJsonObject>* Pins = nullptr;
+        if (!Params->TryGetObjectField(TEXT("pins"), Pins) || !Pins) throw std::runtime_error("pins ({pin: value}) is required");
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetBPPin", "MCP Set Blueprint Pin Value"));
+        BP->Modify(); N->Modify();
+        SetPinDefaults(N, *Pins);
+        FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
+        return SuccessWithData(DescribeNode(N));
+    }));
+
+    // -------------------------------------------------------------------------
+    // get_blueprint_graph
+    // -------------------------------------------------------------------------
+    Router->Register(TEXT("get_blueprint_graph"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        using namespace MCPBPGraph;
+        UBlueprint* BP = LoadBP(GetStr(Params, TEXT("blueprint")));
+        UEdGraph* G = EventGraph(BP);
+        TArray<TSharedPtr<FJsonValue>> Nodes;
+        for (UEdGraphNode* N : G->Nodes)
+            if (N) Nodes.Add(MakeShared<FJsonValueObject>(DescribeNode(N)));
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("graph"), G->GetName());
+        Data->SetArrayField(TEXT("nodes"), Nodes);
+        Data->SetNumberField(TEXT("node_count"), (double)Nodes.Num());
         return SuccessWithData(Data);
     }));
 }
