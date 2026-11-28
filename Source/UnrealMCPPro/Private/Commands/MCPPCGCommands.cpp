@@ -8,6 +8,14 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Modules/ModuleManager.h"
+#include "PCGGraph.h"
+#include "PCGNode.h"
+#include "PCGPin.h"
+#include "PCGSettings.h"
+#include "PCGCommon.h"
+#include "MCPPropertyUtils.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 // PCG types are loaded dynamically to avoid a hard compile dependency
 // when the PCG plugin might not be present.
@@ -30,6 +38,94 @@ namespace MCPPCGHelper
         {
             throw std::runtime_error("PCG plugin is not available. Enable the PCG plugin in your project.");
         }
+    }
+}
+
+namespace MCPPCGNodeHelpers
+{
+    static FString GetJsonString(const TSharedPtr<FJsonObject>& Params)
+    {
+        FString Json;
+        if (Params.IsValid()) Params->TryGetStringField(TEXT("settings_json"), Json);
+        return Json;
+    }
+
+    static UPCGGraph* LoadGraph(const FString& Path)
+    {
+        if (Path.IsEmpty()) throw std::runtime_error("graph_path is required.");
+        UPCGGraph* Graph = LoadObject<UPCGGraph>(nullptr, *Path);
+        if (!Graph) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load PCG graph: %s"), *Path)));
+        return Graph;
+    }
+
+    static FString NodeName(const UPCGNode* Node)
+    {
+        if (Node->HasAuthoredTitle()) return Node->GetAuthoredTitleName().ToString();
+        return Node->GetNodeTitle(EPCGNodeTitleType::ListView).ToString();
+    }
+
+    static UPCGNode* FindNode(UPCGGraph* Graph, const FString& Name)
+    {
+        if (Name.Equals(TEXT("Input"), ESearchCase::IgnoreCase))  return Graph->GetInputNode();
+        if (Name.Equals(TEXT("Output"), ESearchCase::IgnoreCase)) return Graph->GetOutputNode();
+        for (UPCGNode* Node : Graph->GetNodes())
+        {
+            if (!Node) continue;
+            if (Node->GetName() == Name || NodeName(Node).Equals(Name, ESearchCase::IgnoreCase)
+                || Node->GetNodeTitle(EPCGNodeTitleType::FullTitle).ToString().Equals(Name, ESearchCase::IgnoreCase))
+                return Node;
+        }
+        return nullptr;
+    }
+
+    static UPCGNode* RequireNode(UPCGGraph* Graph, const FString& Name)
+    {
+        UPCGNode* Node = FindNode(Graph, Name);
+        if (!Node) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("PCG node '%s' not found (see get_pcg_info / add_pcg_node results)"), *Name)));
+        return Node;
+    }
+
+    static UClass* ResolveSettingsClass(const FString& InName)
+    {
+        FString Name = InName.Replace(TEXT(" "), TEXT(""));
+        TArray<FString> Candidates = { Name, TEXT("PCG") + Name, Name + TEXT("Settings"), TEXT("PCG") + Name + TEXT("Settings"), TEXT("U") + Name };
+        for (const FString& C : Candidates)
+        {
+            UClass* Cls = C.StartsWith(TEXT("/")) ? LoadObject<UClass>(nullptr, *C) : FindFirstObject<UClass>(*C, EFindFirstObjectOptions::NativeFirst);
+            if (Cls && Cls->IsChildOf(UPCGSettings::StaticClass()) && !Cls->HasAnyClassFlags(CLASS_Abstract))
+                return Cls;
+        }
+        return nullptr;
+    }
+
+    static FName FirstPinLabel(const TArray<TObjectPtr<UPCGPin>>& Pins)
+    {
+        return Pins.Num() > 0 && Pins[0] ? Pins[0]->Properties.Label : NAME_None;
+    }
+
+    static TSharedPtr<FJsonObject> ParseSettings(const TSharedPtr<FJsonObject>& Params)
+    {
+        const FString Json = GetJsonString(Params);
+        if (Json.IsEmpty()) return nullptr;
+        TSharedPtr<FJsonObject> Obj;
+        TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+        if (!FJsonSerializer::Deserialize(Reader, Obj) || !Obj.IsValid())
+            throw std::runtime_error("settings must be a JSON object");
+        return Obj;
+    }
+
+    static TSharedPtr<FJsonObject> DescribeNode(UPCGNode* Node)
+    {
+        TSharedPtr<FJsonObject> N = MakeShared<FJsonObject>();
+        N->SetStringField(TEXT("node_name"), NodeName(Node));
+        N->SetStringField(TEXT("object_name"), Node->GetName());
+        if (UPCGSettings* S = Node->GetSettings()) N->SetStringField(TEXT("settings_class"), S->GetClass()->GetName());
+        TArray<TSharedPtr<FJsonValue>> In, Out;
+        for (const UPCGPin* P : Node->GetInputPins())  if (P) In.Add(MakeShared<FJsonValueString>(P->Properties.Label.ToString()));
+        for (const UPCGPin* P : Node->GetOutputPins()) if (P) Out.Add(MakeShared<FJsonValueString>(P->Properties.Label.ToString()));
+        N->SetArrayField(TEXT("input_pins"), In);
+        N->SetArrayField(TEXT("output_pins"), Out);
+        return N;
     }
 }
 
@@ -64,29 +160,60 @@ void FMCPPCGCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("add_pcg_node"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        const TSharedPtr<FJsonObject>& P = Params;
-        MCPPCGHelper::EnsurePCG();
-        
+        using namespace MCPPCGNodeHelpers;
+        ThrowIfPIE();
+        UPCGGraph* Graph = LoadGraph(GetStr(Params, TEXT("graph_path")));
+        const FString NodeType = GetStr(Params, TEXT("node_type"));
+        if (NodeType.IsEmpty()) throw std::runtime_error("node_type is required.");
+        UClass* SettingsClass = ResolveSettingsClass(NodeType);
+        if (!SettingsClass)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Unknown PCG settings class '%s' (e.g. PCGSurfaceSamplerSettings, PCGStaticMeshSpawnerSettings, PCGTransformPointsSettings)"), *NodeType)));
 
-        FString GraphPath = P->HasField(TEXT("graph_path")) ? P->GetStringField(TEXT("graph_path")) : TEXT("");
-        FString NodeType  = P->HasField(TEXT("node_type"))  ? P->GetStringField(TEXT("node_type"))  : TEXT("");
-        if (GraphPath.IsEmpty()) throw std::runtime_error("graph_path is required.");
-        if (NodeType.IsEmpty())  throw std::runtime_error("node_type is required.");
-
-        UClass* PCGGraphClass = MCPPCGHelper::GetPCGGraphClass();
-        UObject* GraphObj = LoadObject<UObject>(nullptr, *GraphPath);
-        if (!GraphObj || !GraphObj->IsA(PCGGraphClass))
-        {
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load PCG graph: %s"), *GraphPath)));
-        }
+        const TSharedPtr<FJsonObject> SettingsJson = ParseSettings(Params);
+        UPCGNode* From = HasParam(Params, TEXT("connect_from")) ? RequireNode(Graph, GetStr(Params, TEXT("connect_from"))) : nullptr;
+        UPCGNode* To   = HasParam(Params, TEXT("connect_to"))   ? RequireNode(Graph, GetStr(Params, TEXT("connect_to")))   : nullptr;
 
         FScopedTransaction Transaction(NSLOCTEXT("MCPPCG", "AddNode", "MCP Add PCG Node"));
-        GraphObj->Modify();
+        Graph->Modify();
 
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("graph"), GraphPath);
-        Data->SetStringField(TEXT("node_type"), NodeType);
-        Data->SetStringField(TEXT("note"), TEXT("Use UPCGGraph::AddNode with the desired UPCGSettings-derived class via the PCG module API."));
+        UPCGSettings* Settings = nullptr;
+        UPCGNode* Node = Graph->AddNodeOfType(SettingsClass, Settings);
+        if (!Node) throw std::runtime_error("UPCGGraph::AddNodeOfType failed");
+        Node->SetNodePosition(GetInt(Params, TEXT("position_x"), 0), GetInt(Params, TEXT("position_y"), 0));
+
+        TSharedPtr<FJsonObject> Data = DescribeNode(Node);
+        if (SettingsJson.IsValid() && Settings)
+        {
+            TSharedPtr<FJsonObject> Applied = MCPPropertyUtils::ApplyJson(Settings, SettingsJson);
+            if (MCPPropertyUtils::HasErrors(Applied))
+                throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Node added but settings failed: ") + MCPPropertyUtils::ErrorsToString(Applied))));
+            Data->SetObjectField(TEXT("settings"), Applied->GetObjectField(TEXT("applied")));
+        }
+
+        TArray<TSharedPtr<FJsonValue>> Edges;
+        auto Connect = [&](UPCGNode* A, FName APin, UPCGNode* B, FName BPin)
+        {
+            if (APin.IsNone()) APin = FirstPinLabel(A->GetOutputPins());
+            if (BPin.IsNone()) BPin = FirstPinLabel(B->GetInputPins());
+            if (APin.IsNone() || BPin.IsNone())
+                throw std::runtime_error("Cannot connect: a node has no matching pins");
+            Graph->AddEdge(A, APin, B, BPin);
+            UPCGPin* InPin = B->GetInputPin(BPin);
+            if (!InPin || !InPin->IsConnected())
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Edge %s.%s -> %s.%s was not created (check pin names)"),
+                    *NodeName(A), *APin.ToString(), *NodeName(B), *BPin.ToString())));
+            Edges.Add(MakeShared<FJsonValueString>(FString::Printf(TEXT("%s.%s -> %s.%s"), *NodeName(A), *APin.ToString(), *NodeName(B), *BPin.ToString())));
+        };
+        const FString FromPin = GetStr(Params, TEXT("from_pin"));
+        const FString ToPin   = GetStr(Params, TEXT("to_pin"));
+        if (From) Connect(From, FromPin.IsEmpty() ? NAME_None : FName(*FromPin), Node, ToPin.IsEmpty() ? NAME_None : FName(*ToPin));
+        if (To)   Connect(Node, NAME_None, To, NAME_None);
+        Data->SetArrayField(TEXT("edges"), Edges);
+
+        Graph->MarkPackageDirty();
+        Data->SetStringField(TEXT("graph"), Graph->GetPathName());
+        Data->SetNumberField(TEXT("graph_node_count"), (double)Graph->GetNodes().Num());
         return SuccessWithData(Data);
     }));
 
@@ -94,29 +221,28 @@ void FMCPPCGCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("set_pcg_settings"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        const TSharedPtr<FJsonObject>& P = Params;
-        MCPPCGHelper::EnsurePCG();
-        
-
-        FString GraphPath    = P->HasField(TEXT("graph_path"))    ? P->GetStringField(TEXT("graph_path"))    : TEXT("");
-        FString NodeName     = P->HasField(TEXT("node_name"))     ? P->GetStringField(TEXT("node_name"))     : TEXT("");
-        FString SettingsJson = P->HasField(TEXT("settings_json")) ? P->GetStringField(TEXT("settings_json")) : TEXT("{}");
-        if (GraphPath.IsEmpty()) throw std::runtime_error("graph_path is required.");
-
-        UClass* PCGGraphClass = MCPPCGHelper::GetPCGGraphClass();
-        UObject* GraphObj = LoadObject<UObject>(nullptr, *GraphPath);
-        if (!GraphObj || !GraphObj->IsA(PCGGraphClass))
-        {
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load PCG graph: %s"), *GraphPath)));
-        }
+        using namespace MCPPCGNodeHelpers;
+        ThrowIfPIE();
+        UPCGGraph* Graph = LoadGraph(GetStr(Params, TEXT("graph_path")));
+        const FString Name = GetStr(Params, TEXT("node_name"));
+        if (Name.IsEmpty()) throw std::runtime_error("node_name is required.");
+        UPCGNode* Node = RequireNode(Graph, Name);
+        UPCGSettings* Settings = Node->GetSettings();
+        if (!Settings) throw std::runtime_error("This node has no settings object");
+        const TSharedPtr<FJsonObject> SettingsJson = ParseSettings(Params);
+        if (!SettingsJson.IsValid() || SettingsJson->Values.Num() == 0)
+            throw std::runtime_error("settings must contain at least one property");
 
         FScopedTransaction Transaction(NSLOCTEXT("MCPPCG", "SetSettings", "MCP Set PCG Settings"));
-        GraphObj->Modify();
+        Graph->Modify();
+        TSharedPtr<FJsonObject> Applied = MCPPropertyUtils::ApplyJson(Settings, SettingsJson);
+        if (MCPPropertyUtils::HasErrors(Applied))
+            throw std::runtime_error(TCHAR_TO_UTF8(*MCPPropertyUtils::ErrorsToString(Applied)));
+        Graph->MarkPackageDirty();
 
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("graph"), GraphPath);
-        Data->SetStringField(TEXT("node_name"), NodeName);
-        Data->SetStringField(TEXT("note"), TEXT("Access node settings via UPCGGraph::GetNodes and cast to the specific UPCGSettings class."));
+        TSharedPtr<FJsonObject> Data = DescribeNode(Node);
+        Data->SetStringField(TEXT("graph"), Graph->GetPathName());
+        Data->SetObjectField(TEXT("settings"), Applied->GetObjectField(TEXT("applied")));
         return SuccessWithData(Data);
     }));
 

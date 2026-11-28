@@ -15,6 +15,10 @@
 #include "AssetToolsModule.h"
 #include "EngineUtils.h"
 #include <stdexcept>
+#include "DataLayer/DataLayerEditorSubsystem.h"
+#include "WorldPartition/WorldPartitionEditorLoaderAdapter.h"
+#include "WorldPartition/WorldPartitionActorLoaderInterface.h"
+#include "WorldPartition/LoaderAdapter/LoaderAdapterShape.h"
 
 void FMCPWorldPartitionCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -120,12 +124,7 @@ void FMCPWorldPartitionCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UObject* NewAsset = AssetTools.CreateAsset(LayerName, AssetPath, UDataLayerAsset::StaticClass(), DLFactory);
 
         if (!NewAsset)
-        {
-            TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-            R->SetBoolField(TEXT("success"), false);
-            R->SetStringField(TEXT("error"), TEXT("Failed to create DataLayerAsset. Try creating it manually in the Content Browser under the DataLayers folder."));
-            return R;
-        }
+            throw std::runtime_error("Failed to create the DataLayerAsset (does an asset with that name already exist?)");
 
         UDataLayerAsset* DLAsset = Cast<UDataLayerAsset>(NewAsset);
         UDataLayerInstance* DLInstance = DataLayers->CreateDataLayer<UDataLayerInstanceWithAsset>(DLAsset);
@@ -144,6 +143,7 @@ void FMCPWorldPartitionCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         ThrowIfPIE();
         const FString ActorLabel = GetStr(Params, TEXT("label"),      TEXT(""));
         const FString LayerName  = GetStr(Params, TEXT("layer_name"), TEXT(""));
+        const bool bRemove       = GetBool(Params, TEXT("remove"), false);
 
         if (ActorLabel.IsEmpty()) throw std::runtime_error("label is required");
         if (LayerName.IsEmpty())  throw std::runtime_error("layer_name is required");
@@ -159,29 +159,51 @@ void FMCPWorldPartitionCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UDataLayerInstance* TargetLayer = nullptr;
         DataLayers->ForEachDataLayerInstance([&](UDataLayerInstance* Layer) -> bool
         {
-            if (Layer && Layer->GetDataLayerShortName() == LayerName)
+            if (Layer && (Layer->GetDataLayerShortName() == LayerName || Layer->GetDataLayerFullName() == LayerName))
             {
                 TargetLayer = Layer;
                 return false; // stop
             }
             return true; // continue
         });
-
         if (!TargetLayer)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Data layer not found: %s"), *LayerName)));
 
-        // Data layer assignment requires the DataLayerEditor module which uses
-        // the WorldPartition selection tooling. We return a helpful message.
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("set_actor_data_layer: Use the World Partition Data Layers panel (Window > World Partition > Data Layers) to assign actors to data layers, or use Python: unreal.DataLayerEditorSubsystem.add_actor_to_data_layer()."));
-        return R;
+        UDataLayerEditorSubsystem* DLSub = UDataLayerEditorSubsystem::Get();
+        if (!DLSub) throw std::runtime_error("DataLayerEditorSubsystem is not available");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetActorDataLayer", "MCP Set Actor Data Layer"));
+        const bool bChanged = bRemove
+            ? DLSub->RemoveActorFromDataLayer(Actor, TargetLayer)
+            : DLSub->AddActorToDataLayer(Actor, TargetLayer);
+
+        bool bIsMember = false;
+        TArray<TSharedPtr<FJsonValue>> Layers;
+        for (const UDataLayerInstance* L : Actor->GetDataLayerInstances())
+        {
+            if (!L) continue;
+            Layers.Add(MakeShared<FJsonValueString>(L->GetDataLayerShortName()));
+            if (L == TargetLayer) bIsMember = true;
+        }
+        if (bRemove ? bIsMember : !bIsMember)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Could not %s '%s' %s data layer '%s' (is the layer read-only or is the actor not World Partition managed?)"),
+                bRemove ? TEXT("remove") : TEXT("add"), *ActorLabel, bRemove ? TEXT("from") : TEXT("to"), *LayerName)));
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("actor"),  Actor->GetActorLabel());
+        Data->SetStringField(TEXT("layer"),  TargetLayer->GetDataLayerShortName());
+        Data->SetBoolField  (TEXT("removed"), bRemove);
+        Data->SetBoolField  (TEXT("changed"), bChanged);
+        Data->SetArrayField (TEXT("actor_data_layers"), Layers);
+        return SuccessWithData(Data);
     }));
 
     // load_region
     Router->Register(TEXT("load_region"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
+        ThrowIfPIE();
         UWorld* World = GetEditorWorld();
         if (!World) throw std::runtime_error("No editor world available");
 
@@ -189,20 +211,50 @@ void FMCPWorldPartitionCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!WP)
             throw std::runtime_error("World Partition is not enabled for this level.");
 
-        const float X    = GetFloat(Params, TEXT("x"),    0.f);
-        const float Y    = GetFloat(Params, TEXT("y"),    0.f);
-        const float Z    = GetFloat(Params, TEXT("z"),    0.f);
-        const float Size = GetFloat(Params, TEXT("size"), 5000.f);
+        const FVector Center(GetFloat(Params, TEXT("x"), 0.f), GetFloat(Params, TEXT("y"), 0.f), GetFloat(Params, TEXT("z"), 0.f));
+        const float Size = FMath::Max(1.f, GetFloat(Params, TEXT("size"), 5000.f));
+        const bool bUnload = GetBool(Params, TEXT("unload"), false);
+        const FBox Box = FBox::BuildAABB(Center, FVector(Size * 0.5f));
 
-        // LoadEditorCells API removed/changed in UE 5.7.
-        // Use the World Partition panel or Python: unreal.WorldPartitionEditorSubsystem.load_editor_cells_at_position()
+        int32 Adapters = 0;
+        if (bUnload)
+        {
+            // Release loaded regions that intersect the box (same as unloading them in the WP editor)
+            TArray<UWorldPartitionEditorLoaderAdapter*> ToRelease;
+            for (UWorldPartitionEditorLoaderAdapter* Adapter : WP->GetRegisteredEditorLoaderAdapters())
+            {
+                if (!Adapter || !Adapter->GetLoaderAdapter()) continue;
+                const TOptional<FBox> Bounds = Adapter->GetLoaderAdapter()->GetBoundingBox();
+                if (Bounds.IsSet() && Bounds.GetValue().Intersect(Box))
+                    ToRelease.Add(Adapter);
+            }
+            for (UWorldPartitionEditorLoaderAdapter* Adapter : ToRelease)
+                WP->ReleaseEditorLoaderAdapter(Adapter);
+            Adapters = ToRelease.Num();
+        }
+        else
+        {
+            UWorldPartitionEditorLoaderAdapter* Adapter =
+                WP->CreateEditorLoaderAdapter<FLoaderAdapterShape>(World, Box, TEXT("MCP Loaded Region"));
+            Adapter->GetLoaderAdapter()->SetUserCreated(true);
+            Adapter->GetLoaderAdapter()->Load();
+            Adapters = 1;
+        }
+
+        int32 ActorsInBox = 0;
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            if (Box.IsInsideOrOn(It->GetActorLocation())) ++ActorsInBox;
+        }
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetNumberField(TEXT("x"),    X);
-        Data->SetNumberField(TEXT("y"),    Y);
-        Data->SetNumberField(TEXT("z"),    Z);
+        Data->SetNumberField(TEXT("x"),    Center.X);
+        Data->SetNumberField(TEXT("y"),    Center.Y);
+        Data->SetNumberField(TEXT("z"),    Center.Z);
         Data->SetNumberField(TEXT("size"), Size);
-        Data->SetStringField(TEXT("result"), TEXT("load_region: LoadEditorCells API changed in UE 5.7. Use the World Partition Editor panel (Window > World Partition) to load editor cells, or Python: unreal.WorldPartitionEditorSubsystem.load_editor_cells_at_position()."));
+        Data->SetStringField(TEXT("action"), bUnload ? TEXT("unloaded") : TEXT("loaded"));
+        Data->SetNumberField(TEXT("regions_affected"), (double)Adapters);
+        Data->SetNumberField(TEXT("actors_loaded_in_box"), (double)ActorsInBox);
         return SuccessWithData(Data);
     }));
 }

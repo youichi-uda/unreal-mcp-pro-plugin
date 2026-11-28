@@ -11,6 +11,53 @@
 #include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "NiagaraEditorUtilities.h"
+#include "NiagaraSystemFactoryNew.h"
+#include "NiagaraEmitterFactoryNew.h"
+#include "NiagaraEmitterHandle.h"
+#include "MCPPropertyUtils.h"
+#include "Misc/Paths.h"
+
+namespace MCPNiagaraHelpers
+{
+    /** Emitter by asset path, or by engine template name (e.g. "Fountain") under /Niagara. */
+    static UNiagaraEmitter* ResolveEmitter(const FString& PathOrName)
+    {
+        if (PathOrName.IsEmpty()) throw std::runtime_error("emitter is required");
+        UNiagaraEmitter* E = nullptr;
+        if (PathOrName.StartsWith(TEXT("/")))
+            E = LoadObject<UNiagaraEmitter>(nullptr, *PathOrName);
+        if (!E)
+            E = Cast<UNiagaraEmitter>(MCPPropertyUtils::FindAssetByName(UNiagaraEmitter::StaticClass(), FPaths::GetBaseFilename(PathOrName), TEXT("/Niagara/")));
+        if (!E)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Niagara emitter not found: %s (use an asset path or a template name such as Fountain, SimpleSpriteBurst, DirectionalBurst)"), *PathOrName)));
+        return E;
+    }
+
+    static UNiagaraSystem* ResolveSystem(const FString& PathOrName)
+    {
+        UNiagaraSystem* S = nullptr;
+        if (PathOrName.StartsWith(TEXT("/")))
+            S = LoadObject<UNiagaraSystem>(nullptr, *PathOrName);
+        if (!S)
+            S = Cast<UNiagaraSystem>(MCPPropertyUtils::FindAssetByName(UNiagaraSystem::StaticClass(), FPaths::GetBaseFilename(PathOrName), TEXT("/Niagara/")));
+        if (!S) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Niagara system not found: %s"), *PathOrName)));
+        return S;
+    }
+
+    static TSharedPtr<FJsonObject> DescribeSystem(UNiagaraSystem* System)
+    {
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("asset_path"), System->GetPathName());
+        TArray<TSharedPtr<FJsonValue>> Emitters;
+        for (const FNiagaraEmitterHandle& H : System->GetEmitterHandles())
+            Emitters.Add(MakeShared<FJsonValueString>(H.GetName().ToString()));
+        Data->SetArrayField(TEXT("emitters"), Emitters);
+        Data->SetNumberField(TEXT("emitter_count"), (double)Emitters.Num());
+        return Data;
+    }
+}
 
 void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -18,30 +65,113 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("create_niagara_system"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("create_niagara_system: Creating a Niagara system requires UNiagaraSystemFactoryNew which depends on the NiagaraEditor module. Use the Content Browser right-click menu: Effects > Niagara System, or use Python: unreal.AssetToolsHelpers.get_asset_tools().create_asset()."));
-        return R;
+        using namespace MCPNiagaraHelpers;
+        ThrowIfPIE();
+        const FString Name     = GetStr(Params, TEXT("name"));
+        const FString Path     = GetStr(Params, TEXT("path"), TEXT("/Game/FX"));
+        const FString Template = GetStr(Params, TEXT("template"));
+        const TArray<FString> EmitterNames = GetStrArray(Params, TEXT("emitters"));
+        if (Name.IsEmpty()) throw std::runtime_error("name is required");
+        if (!Template.IsEmpty() && EmitterNames.Num() > 0)
+            throw std::runtime_error("pass either template or emitters, not both (add emitters afterwards with add_niagara_emitter)");
+
+        UFactory* Factory = MCPPropertyUtils::FindNewAssetFactory(UNiagaraSystem::StaticClass());
+        if (!Factory || Factory->GetClass()->GetName() != TEXT("NiagaraSystemFactoryNew"))
+            throw std::runtime_error("NiagaraSystemFactoryNew not available (is the Niagara plugin enabled?)");
+        UNiagaraSystemFactoryNew* SysFactory = static_cast<UNiagaraSystemFactoryNew*>(Factory);
+        SysFactory->SystemToCopy = nullptr;
+        SysFactory->EmittersToAddToNewSystem.Reset();
+
+        if (!Template.IsEmpty())
+            SysFactory->SystemToCopy = ResolveSystem(Template);
+        for (const FString& E : EmitterNames)
+        {
+            UNiagaraEmitter* Emitter = ResolveEmitter(E);
+            SysFactory->EmittersToAddToNewSystem.Add(FVersionedNiagaraEmitter(Emitter, Emitter->GetExposedVersion().VersionGuid));
+        }
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateNiagaraSystem", "MCP Create Niagara System"));
+        UObject* NewAsset = nullptr;
+        try
+        {
+            NewAsset = MCPPropertyUtils::CreateAsset(UNiagaraSystem::StaticClass(), Name, Path, Factory);
+        }
+        catch (...)
+        {
+            SysFactory->SystemToCopy = nullptr;
+            SysFactory->EmittersToAddToNewSystem.Reset();
+            throw;
+        }
+        SysFactory->SystemToCopy = nullptr;
+        SysFactory->EmittersToAddToNewSystem.Reset();
+
+        UNiagaraSystem* System = Cast<UNiagaraSystem>(NewAsset);
+        if (!System) throw std::runtime_error("Created asset is not a Niagara system");
+        TSharedPtr<FJsonObject> Data = DescribeSystem(System);
+        if (!Template.IsEmpty()) Data->SetStringField(TEXT("copied_from"), Template);
+        return SuccessWithData(Data);
     }));
 
     // create_niagara_emitter
     Router->Register(TEXT("create_niagara_emitter"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("create_niagara_emitter: Creating standalone Niagara emitters requires UNiagaraEmitterFactoryNew from the NiagaraEditor module. Use the Content Browser to create a new Niagara Emitter asset."));
-        return R;
+        using namespace MCPNiagaraHelpers;
+        ThrowIfPIE();
+        const FString Name     = GetStr(Params, TEXT("name"));
+        const FString Path     = GetStr(Params, TEXT("path"), TEXT("/Game/FX"));
+        const FString Template = GetStr(Params, TEXT("template"));
+        if (Name.IsEmpty()) throw std::runtime_error("name is required");
+
+        UNiagaraEmitterFactoryNew* Factory = Cast<UNiagaraEmitterFactoryNew>(
+            MCPPropertyUtils::FindNewAssetFactory(UNiagaraEmitter::StaticClass()));
+        if (!Factory) throw std::runtime_error("NiagaraEmitterFactoryNew not available (is the Niagara plugin enabled?)");
+        Factory->EmitterToCopy = Template.IsEmpty() ? nullptr : ResolveEmitter(Template);
+        Factory->bUseInheritance = false;
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateNiagaraEmitter", "MCP Create Niagara Emitter"));
+        UObject* NewAsset = nullptr;
+        try
+        {
+            NewAsset = MCPPropertyUtils::CreateAsset(UNiagaraEmitter::StaticClass(), Name, Path, Factory);
+        }
+        catch (...)
+        {
+            Factory->EmitterToCopy = nullptr;
+            throw;
+        }
+        Factory->EmitterToCopy = nullptr;
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("asset_path"), NewAsset->GetPathName());
+        if (!Template.IsEmpty()) Data->SetStringField(TEXT("copied_from"), Template);
+        return SuccessWithData(Data);
     }));
 
     // add_niagara_emitter
     Router->Register(TEXT("add_niagara_emitter"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("add_niagara_emitter: Adding an emitter to a Niagara system requires UNiagaraEditorUtilities from the NiagaraEditor module. Open the Niagara System editor and use the 'Add Emitter' button."));
-        return R;
+        using namespace MCPNiagaraHelpers;
+        ThrowIfPIE();
+        const FString SystemPath = GetStr(Params, TEXT("system"));
+        if (SystemPath.IsEmpty()) throw std::runtime_error("system is required");
+        UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, *SystemPath);
+        if (!System) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Niagara system not found: %s"), *SystemPath)));
+        UNiagaraEmitter* Emitter = ResolveEmitter(GetStr(Params, TEXT("emitter")));
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddNiagaraEmitter", "MCP Add Niagara Emitter"));
+        const FGuid HandleId = FNiagaraEditorUtilities::AddEmitterToSystem(*System, *Emitter, Emitter->GetExposedVersion().VersionGuid);
+        if (!HandleId.IsValid()) throw std::runtime_error("AddEmitterToSystem failed");
+        System->RequestCompile(false);
+        System->MarkPackageDirty();
+
+        TSharedPtr<FJsonObject> Data = DescribeSystem(System);
+        Data->SetStringField(TEXT("added_emitter"), Emitter->GetPathName());
+        Data->SetStringField(TEXT("handle_id"), HandleId.ToString());
+        for (const FNiagaraEmitterHandle& H : System->GetEmitterHandles())
+            if (H.GetId() == HandleId) Data->SetStringField(TEXT("handle_name"), H.GetName().ToString());
+        return SuccessWithData(Data);
     }));
 
     // set_niagara_parameter

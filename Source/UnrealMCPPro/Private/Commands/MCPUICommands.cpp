@@ -15,6 +15,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "WidgetBlueprint.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "UObject/FieldPath.h"
 
 void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -188,10 +190,80 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("set_widget_binding"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("set_widget_binding: Widget property bindings require creating Blueprint function nodes in the widget graph editor (UMG). Use the Widget Blueprint editor 'Bind' button or Python: unreal.WidgetBlueprintLibrary."));
-        return R;
+        ThrowIfPIE();
+        const FString WBPath       = GetStr(Params, TEXT("widget_path"));
+        const FString WidgetName   = GetStr(Params, TEXT("widget_name"));
+        const FString PropertyName = GetStr(Params, TEXT("property"));
+        const FString FunctionName = GetStr(Params, TEXT("function_name"));
+        const FString VariableName = GetStr(Params, TEXT("variable_name"));
+        if (WBPath.IsEmpty() || WidgetName.IsEmpty() || PropertyName.IsEmpty())
+            throw std::runtime_error("widget, target and property are required");
+        if (FunctionName.IsEmpty() == VariableName.IsEmpty())
+            throw std::runtime_error("pass exactly one of function_name or variable_name");
+
+        UWidgetBlueprint* WB = LoadObject<UWidgetBlueprint>(nullptr, *WBPath);
+        if (!WB) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Widget Blueprint not found: %s"), *WBPath)));
+        if (!WB->WidgetTree) throw std::runtime_error("Widget Blueprint has no WidgetTree");
+        UWidget* Widget = WB->WidgetTree->FindWidget(FName(*WidgetName));
+        if (!Widget) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Widget '%s' not found in %s"), *WidgetName, *WBPath)));
+
+        // Bindable properties are backed by a "<Property>Delegate" delegate (e.g. Text -> TextDelegate)
+        if (!FindFProperty<FDelegateProperty>(Widget->GetClass(), FName(*(PropertyName + TEXT("Delegate")))))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("%s.%s is not bindable (no %sDelegate). Typical bindable properties: Text, Visibility, ColorAndOpacity, ToolTipText, Percent, IsEnabled"),
+                *Widget->GetClass()->GetName(), *PropertyName, *PropertyName)));
+
+        if (!WB->SkeletonGeneratedClass) FKismetEditorUtilities::CompileBlueprint(WB);
+        UClass* Skeleton = WB->SkeletonGeneratedClass ? WB->SkeletonGeneratedClass : WB->GeneratedClass;
+        if (!Skeleton) throw std::runtime_error("Widget Blueprint has no generated class; compile it first");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetWidgetBinding", "MCP Set Widget Binding"));
+        WB->Modify();
+
+        FDelegateEditorBinding Binding;
+        Binding.ObjectName   = Widget->GetName();
+        Binding.PropertyName = FName(*PropertyName);
+        TArray<FFieldVariant> Chain;
+        if (!FunctionName.IsEmpty())
+        {
+            UFunction* Func = Skeleton->FindFunctionByName(FName(*FunctionName));
+            if (!Func) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Function '%s' not found in %s"), *FunctionName, *WBPath)));
+            Chain.Add(FFieldVariant(Func));
+            Binding.FunctionName = Func->GetFName();
+            UBlueprint::GetGuidFromClassByFieldName<UFunction>(Func->GetOwnerClass(), Func->GetFName(), Binding.MemberGuid);
+            Binding.Kind = EBindingKind::Function;
+        }
+        else
+        {
+            FProperty* Prop = Skeleton->FindPropertyByName(FName(*VariableName));
+            if (!Prop) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Variable '%s' not found in %s"), *VariableName, *WBPath)));
+            Chain.Add(FFieldVariant(Prop));
+            Binding.SourceProperty = Prop->GetFName();
+            UBlueprint::GetGuidFromClassByFieldName<FProperty>(Skeleton, Prop->GetFName(), Binding.MemberGuid);
+            Binding.Kind = EBindingKind::Property;
+        }
+        Binding.SourcePath = FEditorPropertyPath(Chain);
+
+        WB->Bindings.Remove(Binding);
+        WB->Bindings.AddUnique(Binding);
+        FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WB);
+        FKismetEditorUtilities::CompileBlueprint(WB);
+
+        // The compiler drops bindings it cannot resolve (wrong signature/type)
+        const bool bKept = WB->Bindings.ContainsByPredicate([&](const FDelegateEditorBinding& B)
+            { return B.ObjectName == Binding.ObjectName && B.PropertyName == Binding.PropertyName; });
+        if (!bKept || WB->Status == BS_Error)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Binding %s.%s -> %s was rejected by the Widget Blueprint compiler (check that its type/signature matches the property)"),
+                *WidgetName, *PropertyName, FunctionName.IsEmpty() ? *VariableName : *FunctionName)));
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("widget"),   WidgetName);
+        Data->SetStringField(TEXT("property"), PropertyName);
+        Data->SetStringField(TEXT("kind"),     FunctionName.IsEmpty() ? TEXT("variable") : TEXT("function"));
+        Data->SetStringField(TEXT("source"),   FunctionName.IsEmpty() ? VariableName : FunctionName);
+        Data->SetNumberField(TEXT("binding_count"), (double)WB->Bindings.Num());
+        return SuccessWithData(Data);
     }));
 
     // get_widget_info

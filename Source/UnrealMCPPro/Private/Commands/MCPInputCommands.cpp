@@ -9,6 +9,7 @@
 #include "EnhancedInputSubsystems.h"
 #include "GameFramework/InputSettings.h"
 #include "EnhancedInputLibrary.h"
+#include "InputTriggers.h"
 
 void FMCPInputCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -138,10 +139,87 @@ void FMCPInputCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("set_input_trigger"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("set_input_trigger: Adding triggers to InputAction mappings requires UInputTrigger subclass instantiation. After creating the mapping with add_action_mapping, edit the mapping in the InputMappingContext editor and add a Trigger (Pressed, Released, Hold, etc.) via the Details panel."));
-        return R;
+        ThrowIfPIE();
+        const FString IMCPath     = GetStr(Params, TEXT("context_path"));
+        const FString ActionPath  = GetStr(Params, TEXT("action_path"));
+        const FString TriggerType = GetStr(Params, TEXT("trigger_type"));
+        const FString KeyName     = GetStr(Params, TEXT("key"));
+        const bool bReplace       = GetBool(Params, TEXT("replace"), true);
+
+        if (IMCPath.IsEmpty())    throw std::runtime_error("context_path is required");
+        if (ActionPath.IsEmpty()) throw std::runtime_error("action_path is required");
+
+        UInputMappingContext* IMC = LoadObject<UInputMappingContext>(nullptr, *IMCPath);
+        if (!IMC) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("InputMappingContext not found: %s"), *IMCPath)));
+        UInputAction* IA = LoadObject<UInputAction>(nullptr, *ActionPath);
+        if (!IA) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("InputAction not found: %s"), *ActionPath)));
+
+        UClass* TriggerClass = nullptr;
+        if      (TriggerType == TEXT("Down"))           TriggerClass = UInputTriggerDown::StaticClass();
+        else if (TriggerType == TEXT("Pressed"))        TriggerClass = UInputTriggerPressed::StaticClass();
+        else if (TriggerType == TEXT("Released"))       TriggerClass = UInputTriggerReleased::StaticClass();
+        else if (TriggerType == TEXT("Hold"))           TriggerClass = UInputTriggerHold::StaticClass();
+        else if (TriggerType == TEXT("HoldAndRelease")) TriggerClass = UInputTriggerHoldAndRelease::StaticClass();
+        else if (TriggerType == TEXT("Tap"))            TriggerClass = UInputTriggerTap::StaticClass();
+        else if (TriggerType == TEXT("Pulse"))          TriggerClass = UInputTriggerPulse::StaticClass();
+        else throw std::runtime_error("trigger_type must be Down, Pressed, Released, Hold, HoldAndRelease, Tap or Pulse");
+
+        FKey FilterKey;
+        if (!KeyName.IsEmpty())
+        {
+            FilterKey = FKey(*KeyName);
+            if (!FilterKey.IsValid())
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Invalid key name: %s"), *KeyName)));
+        }
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetInputTrigger", "MCP Set Input Trigger"));
+        IMC->Modify();
+
+        TArray<TSharedPtr<FJsonValue>> ChangedKeys;
+        const int32 Num = IMC->GetMappings().Num();
+        for (int32 i = 0; i < Num; ++i)
+        {
+            FEnhancedActionKeyMapping& Mapping = IMC->GetMapping(i);
+            if (Mapping.Action != IA) continue;
+            if (FilterKey.IsValid() && Mapping.Key != FilterKey) continue;
+
+            UInputTrigger* Trigger = NewObject<UInputTrigger>(IMC, TriggerClass, NAME_None, RF_Transactional);
+            if (UInputTriggerHold* Hold = Cast<UInputTriggerHold>(Trigger))
+            {
+                if (HasParam(Params, TEXT("hold_time"))) Hold->HoldTimeThreshold = GetFloat(Params, TEXT("hold_time"));
+            }
+            else if (UInputTriggerHoldAndRelease* HR = Cast<UInputTriggerHoldAndRelease>(Trigger))
+            {
+                if (HasParam(Params, TEXT("hold_time"))) HR->HoldTimeThreshold = GetFloat(Params, TEXT("hold_time"));
+            }
+            else if (UInputTriggerTap* Tap = Cast<UInputTriggerTap>(Trigger))
+            {
+                if (HasParam(Params, TEXT("tap_time"))) Tap->TapReleaseTimeThreshold = GetFloat(Params, TEXT("tap_time"));
+            }
+            else if (UInputTriggerPulse* Pulse = Cast<UInputTriggerPulse>(Trigger))
+            {
+                if (HasParam(Params, TEXT("interval"))) Pulse->Interval = GetFloat(Params, TEXT("interval"));
+            }
+
+            if (bReplace) Mapping.Triggers.Reset();
+            Mapping.Triggers.Add(Trigger);
+            ChangedKeys.Add(MakeShared<FJsonValueString>(Mapping.Key.ToString()));
+        }
+
+        if (ChangedKeys.Num() == 0)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("No mapping of %s%s in %s. Add one with add_action_mapping first."),
+                *IA->GetName(), KeyName.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" on key %s"), *KeyName), *IMC->GetName())));
+
+        IMC->MarkPackageDirty();
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("context"),      IMC->GetPathName());
+        Data->SetStringField(TEXT("action"),       IA->GetPathName());
+        Data->SetStringField(TEXT("trigger_type"), TriggerType);
+        Data->SetBoolField  (TEXT("replaced"),     bReplace);
+        Data->SetArrayField (TEXT("mappings_changed"), ChangedKeys);
+        return SuccessWithData(Data);
     }));
 
     // get_input_info

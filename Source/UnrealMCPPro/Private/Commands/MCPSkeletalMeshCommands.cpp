@@ -14,6 +14,7 @@
 #include "Engine/SkeletalMeshSocket.h"
 #include "Misc/Paths.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "MCPPythonBridge.h"
 
 void FMCPSkeletalMeshCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -355,24 +356,9 @@ void FMCPSkeletalMeshCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("retarget_skeleton"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        // Skeleton retargeting in UE5 requires the IKRetargeter plugin and
-        // involves creating IKRig and IKRetargeter assets with manual bone
-        // chain setup. This cannot be automated through C++ editor API alone
-        // without substantial user input for bone mapping.
-        //
-        // Use the Unreal Editor's IK Retargeter workflow instead:
-        // 1. Create an IKRig asset for the source skeleton
-        // 2. Create an IKRig asset for the target skeleton
-        // 3. Create an IKRetargeter asset referencing both
-        // 4. Map bone chains in the Retargeter editor
-        // retarget_skeleton is not directly automatable; return a descriptive error response
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"),
-            TEXT("retarget_skeleton is not supported via MCP. "
-                 "Use the Unreal Editor IK Retargeter: create IKRig assets for source and target "
-                 "skeletons, then create an IKRetargeter asset and map bone chains manually. "
-                 "This process requires interactive bone chain setup that cannot be automated."));
-        return R;
+        ThrowIfPIE();
+        // IK Rig / IK Retargeter controllers are editor scripting objects whose
+        // signatures change between engine versions; the Python side adapts.
+        return SuccessWithData(MCPPythonBridge::RunTool(TEXT("retarget_skeleton"), Params));
     }));
 }

@@ -20,6 +20,102 @@
 #include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
+#include "MCPPropertyUtils.h"
+#include "BehaviorTree/BTDecorator.h"
+#include "BehaviorTree/BTService.h"
+#include "BehaviorTree/Composites/BTComposite_Selector.h"
+#include "BehaviorTree/Composites/BTComposite_Sequence.h"
+#include "BehaviorTree/Composites/BTComposite_SimpleParallel.h"
+#include "BehaviorTree/Tasks/BTTask_RunBehavior.h"
+#include "BehaviorTreeGraph.h"
+#include "BehaviorTreeGraphNode.h"
+#include "BehaviorTreeGraphNode_Root.h"
+#include "BehaviorTreeGraphNode_Composite.h"
+#include "BehaviorTreeGraphNode_SimpleParallel.h"
+#include "BehaviorTreeGraphNode_Task.h"
+#include "BehaviorTreeGraphNode_SubtreeTask.h"
+#include "BehaviorTreeGraphNode_Decorator.h"
+#include "BehaviorTreeGraphNode_Service.h"
+#include "EdGraphSchema_BehaviorTree.h"
+#include "AIGraphTypes.h"
+#include "EdGraph/EdGraphPin.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+
+namespace MCPBTHelpers
+{
+    /** The asset's editor graph, created the same way the Behavior Tree editor does when missing. */
+    static UBehaviorTreeGraph* EnsureGraph(UBehaviorTree* BT)
+    {
+        if (UBehaviorTreeGraph* Existing = Cast<UBehaviorTreeGraph>(BT->BTGraph))
+            return Existing;
+        BT->Modify();
+        const TSubclassOf<UEdGraphSchema> SchemaClass = GetDefault<UBehaviorTreeGraph>()->Schema;
+        BT->BTGraph = FBlueprintEditorUtils::CreateNewGraph(BT, TEXT("Behavior Tree"), UBehaviorTreeGraph::StaticClass(),
+            SchemaClass ? SchemaClass : TSubclassOf<UEdGraphSchema>(UEdGraphSchema_BehaviorTree::StaticClass()));
+        UBehaviorTreeGraph* Graph = Cast<UBehaviorTreeGraph>(BT->BTGraph);
+        if (!Graph) throw std::runtime_error("Could not create the Behavior Tree graph");
+        Graph->GetSchema()->CreateDefaultNodesForGraph(*Graph);
+        Graph->OnCreated();      // also spawns graph nodes for an existing runtime tree
+        Graph->Initialize();
+        Graph->UpdateAsset(UBehaviorTreeGraph::ClearDebuggerFlags | UBehaviorTreeGraph::KeepRebuildCounter);
+        return Graph;
+    }
+
+    static FString NodeDisplayName(UBehaviorTreeGraphNode* Node)
+    {
+        if (Cast<UBehaviorTreeGraphNode_Root>(Node)) return TEXT("Root");
+        if (UBTNode* BTNode = Cast<UBTNode>(Node->NodeInstance)) return BTNode->GetNodeName();
+        return Node->GetName();
+    }
+
+    static UBehaviorTreeGraphNode* FindNode(UBehaviorTreeGraph* Graph, const FString& Name)
+    {
+        for (UEdGraphNode* N : Graph->Nodes)
+        {
+            UBehaviorTreeGraphNode* BTN = Cast<UBehaviorTreeGraphNode>(N);
+            if (!BTN) continue;
+            if (Name.IsEmpty() || Name.Equals(TEXT("Root"), ESearchCase::IgnoreCase))
+            {
+                if (Cast<UBehaviorTreeGraphNode_Root>(BTN)) return BTN;
+                continue;
+            }
+            if (NodeDisplayName(BTN).Equals(Name, ESearchCase::IgnoreCase) || BTN->GetName() == Name)
+                return BTN;
+        }
+        return nullptr;
+    }
+
+    /** Resolve a node class by short name (with or without prefix), class path or Blueprint path. */
+    static UClass* ResolveNodeClass(const FString& InName, UClass* BaseClass, const TCHAR* Prefix)
+    {
+        if (InName.IsEmpty()) return nullptr;
+        UClass* Found = nullptr;
+        if (InName.StartsWith(TEXT("/")))
+        {
+            if (UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *InName, nullptr, LOAD_NoWarn | LOAD_Quiet))
+                Found = BP->GeneratedClass;
+            else
+                Found = LoadObject<UClass>(nullptr, *InName, nullptr, LOAD_NoWarn | LOAD_Quiet);
+        }
+        if (!Found) Found = FindFirstObject<UClass>(*InName, EFindFirstObjectOptions::NativeFirst);
+        if (!Found) Found = FindFirstObject<UClass>(*(FString(Prefix) + InName), EFindFirstObjectOptions::NativeFirst);
+        if (Found && !Found->IsChildOf(BaseClass))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s is not a %s"), *Found->GetName(), *BaseClass->GetName())));
+        if (Found && Found->HasAnyClassFlags(CLASS_Abstract))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s is abstract"), *Found->GetName())));
+        return Found;
+    }
+
+    static TArray<UBehaviorTreeGraphNode*> ChildrenOf(UBehaviorTreeGraphNode* Parent)
+    {
+        TArray<UBehaviorTreeGraphNode*> Out;
+        if (UEdGraphPin* OutPin = Parent->GetOutputPin())
+            for (UEdGraphPin* Linked : OutPin->LinkedTo)
+                if (UBehaviorTreeGraphNode* C = Linked ? Cast<UBehaviorTreeGraphNode>(Linked->GetOwningNode()) : nullptr)
+                    Out.Add(C);
+        return Out;
+    }
+}
 
 void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -92,10 +188,124 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("add_bt_node"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("add_bt_node: Behavior Tree node graph editing requires the BehaviorTreeEditor module's graph editor. Use the Behavior Tree editor in the Unreal Editor to add Selector, Sequence, and Task nodes."));
-        return R;
+        using namespace MCPBTHelpers;
+        ThrowIfPIE();
+        const FString TreePath  = GetStr(Params, TEXT("tree"));
+        const FString NodeType  = GetStr(Params, TEXT("node_type"));
+        const FString ParentKey = GetStr(Params, TEXT("parent"));
+        FString NodeClassName   = GetStr(Params, TEXT("node_class"));
+        if (NodeClassName.IsEmpty()) NodeClassName = GetStr(Params, TEXT("task_class"));
+        const FString NodeName  = GetStr(Params, TEXT("node_name"));
+        if (TreePath.IsEmpty()) throw std::runtime_error("tree is required");
+
+        UBehaviorTree* BT = LoadObject<UBehaviorTree>(nullptr, *TreePath);
+        if (!BT) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Behavior Tree not found: %s"), *TreePath)));
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBTNode", "MCP Add Behavior Tree Node"));
+        UBehaviorTreeGraph* Graph = EnsureGraph(BT);
+        Graph->Modify();
+
+        UBehaviorTreeGraphNode* Parent = FindNode(Graph, ParentKey);
+        if (!Parent)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Parent node '%s' not found in %s"), *ParentKey, *TreePath)));
+
+        const bool bSubNode = NodeType == TEXT("Decorator") || NodeType == TEXT("Service");
+        UClass* InstanceClass = nullptr;
+        UClass* GraphNodeClass = nullptr;
+        if (NodeType == TEXT("Selector"))            { InstanceClass = UBTComposite_Selector::StaticClass();       GraphNodeClass = UBehaviorTreeGraphNode_Composite::StaticClass(); }
+        else if (NodeType == TEXT("Sequence"))       { InstanceClass = UBTComposite_Sequence::StaticClass();       GraphNodeClass = UBehaviorTreeGraphNode_Composite::StaticClass(); }
+        else if (NodeType == TEXT("SimpleParallel")) { InstanceClass = UBTComposite_SimpleParallel::StaticClass(); GraphNodeClass = UBehaviorTreeGraphNode_SimpleParallel::StaticClass(); }
+        else if (NodeType == TEXT("Task"))
+        {
+            InstanceClass = ResolveNodeClass(NodeClassName, UBTTaskNode::StaticClass(), TEXT("BTTask_"));
+            if (!InstanceClass) throw std::runtime_error("Task nodes need node_class, e.g. BTTask_Wait, BTTask_MoveTo or a Blueprint task path");
+            GraphNodeClass = InstanceClass->IsChildOf(UBTTask_RunBehavior::StaticClass())
+                ? UBehaviorTreeGraphNode_SubtreeTask::StaticClass() : UBehaviorTreeGraphNode_Task::StaticClass();
+        }
+        else if (NodeType == TEXT("Decorator"))
+        {
+            InstanceClass = ResolveNodeClass(NodeClassName, UBTDecorator::StaticClass(), TEXT("BTDecorator_"));
+            if (!InstanceClass) throw std::runtime_error("Decorator nodes need node_class, e.g. BTDecorator_Blackboard, BTDecorator_Cooldown");
+            GraphNodeClass = UBehaviorTreeGraphNode_Decorator::StaticClass();
+        }
+        else if (NodeType == TEXT("Service"))
+        {
+            InstanceClass = ResolveNodeClass(NodeClassName, UBTService::StaticClass(), TEXT("BTService_"));
+            if (!InstanceClass) throw std::runtime_error("Service nodes need node_class, e.g. BTService_DefaultFocus");
+            GraphNodeClass = UBehaviorTreeGraphNode_Service::StaticClass();
+        }
+        else throw std::runtime_error("node_type must be Selector, Sequence, SimpleParallel, Task, Decorator or Service");
+
+        if (bSubNode && Cast<UBehaviorTreeGraphNode_Root>(Parent))
+            throw std::runtime_error("Decorators and services must attach to a composite or task node, not Root");
+
+        UBehaviorTreeGraphNode* NewNode = NewObject<UBehaviorTreeGraphNode>(Graph, GraphNodeClass);
+        NewNode->ClassData = FGraphNodeClassData(InstanceClass, FString());
+
+        if (bSubNode)
+        {
+            // Same path as the editor's "Add Decorator/Service" action; also rebuilds the runtime tree
+            Parent->AddSubNode(NewNode, Graph);
+        }
+        else
+        {
+            if (Cast<UBehaviorTreeGraphNode_Root>(Parent) && ChildrenOf(Parent).Num() > 0)
+                throw std::runtime_error("Root already has a child; pass that composite's node_name as parent");
+
+            NewNode->SetFlags(RF_Transactional);
+            Graph->AddNode(NewNode, /*bFromUI=*/false, /*bSelectNewNode=*/false);
+            NewNode->CreateNewGuid();
+            NewNode->PostPlacedNewNode();       // spawns NodeInstance from ClassData
+            NewNode->AllocateDefaultPins();
+
+            // Execution order follows X position: place after existing siblings
+            int32 X = Parent->NodePosX;
+            const TArray<UBehaviorTreeGraphNode*> Siblings = ChildrenOf(Parent);
+            for (UBehaviorTreeGraphNode* S : Siblings) X = FMath::Max(X, S->NodePosX + 300);
+            NewNode->NodePosX = X;
+            NewNode->NodePosY = Parent->NodePosY + 200;
+
+            UEdGraphPin* OutPin = Parent->GetOutputPin();
+            UEdGraphPin* InPin  = NewNode->GetInputPin();
+            if (!OutPin || !InPin || !Graph->GetSchema()->TryCreateConnection(OutPin, InPin))
+            {
+                Graph->RemoveNode(NewNode);
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                    TEXT("A %s node cannot be connected under '%s' (Root accepts one composite; tasks cannot have children)"),
+                    *NodeType, *NodeDisplayName(Parent))));
+            }
+        }
+
+        UBTNode* Instance = Cast<UBTNode>(NewNode->NodeInstance);
+        if (!Instance) throw std::runtime_error("Node instance was not created");
+        if (!NodeName.IsEmpty())
+        {
+            Instance->Modify();
+            Instance->NodeName = NodeName;
+        }
+
+        TSharedPtr<FJsonObject> PropResult;
+        const TSharedPtr<FJsonObject>* Props = nullptr;
+        if (Params->TryGetObjectField(TEXT("properties"), Props) && Props && Props->IsValid())
+        {
+            PropResult = MCPPropertyUtils::ApplyJson(Instance, *Props);
+            if (MCPPropertyUtils::HasErrors(PropResult))
+                throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Node added but properties failed: ") + MCPPropertyUtils::ErrorsToString(PropResult))));
+        }
+
+        Graph->UpdateAsset();
+        Graph->NotifyGraphChanged();
+        BT->MarkPackageDirty();
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("tree"),       BT->GetPathName());
+        Data->SetStringField(TEXT("node_type"),  NodeType);
+        Data->SetStringField(TEXT("node_class"), InstanceClass->GetName());
+        Data->SetStringField(TEXT("node_name"),  Instance->GetNodeName());
+        Data->SetStringField(TEXT("parent"),     NodeDisplayName(Parent));
+        Data->SetBoolField  (TEXT("runtime_root_set"), BT->RootNode != nullptr);
+        if (PropResult.IsValid()) Data->SetObjectField(TEXT("properties"), PropResult->GetObjectField(TEXT("applied")));
+        return SuccessWithData(Data);
     }));
 
     // set_blackboard_key
@@ -160,10 +370,19 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("create_eqs"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("create_eqs: Environment Query System assets require UEnvQueryFactory from the AIModule editor tools. Use the Content Browser: Artificial Intelligence > EQS Query, or Python automation."));
-        return R;
+        ThrowIfPIE();
+        const FString AssetName = GetStr(Params, TEXT("asset_name"), GetStr(Params, TEXT("name")));
+        const FString AssetPath = GetStr(Params, TEXT("asset_path"), GetStr(Params, TEXT("path"), TEXT("/Game/AI")));
+        if (AssetName.IsEmpty()) throw std::runtime_error("name is required");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateEQS", "MCP Create EQS Query"));
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UEnvQuery::StaticClass(), AssetName, AssetPath);
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("asset_name"), AssetName);
+        Data->SetStringField(TEXT("asset_path"), NewAsset->GetPathName());
+        Data->SetStringField(TEXT("class"),      NewAsset->GetClass()->GetName());
+        return SuccessWithData(Data);
     }));
 
     // get_ai_info

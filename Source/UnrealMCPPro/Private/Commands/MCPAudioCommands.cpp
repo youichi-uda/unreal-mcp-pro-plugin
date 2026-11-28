@@ -14,6 +14,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Kismet2/ComponentEditorUtils.h"
+#include "MCPPropertyUtils.h"
 
 void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -126,10 +127,29 @@ void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("create_metasound"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("create_metasound: Creating MetaSound assets requires the MetasoundEditor module (UMetaSoundSourceFactory). Use the Content Browser: Audio > MetaSound Source, or Python: unreal.AssetToolsHelpers.get_asset_tools().create_asset()."));
-        return R;
+        ThrowIfPIE();
+        const FString Name = GetStr(Params, TEXT("name"));
+        const FString Path = GetStr(Params, TEXT("path"), TEXT("/Game/Audio"));
+        const FString Type = GetStr(Params, TEXT("type"), TEXT("Source"));
+        if (Name.IsEmpty()) throw std::runtime_error("name is required");
+
+        // Resolved by path so the plugin has no link dependency on MetasoundEngine
+        const TCHAR* ClassPath = Type.Equals(TEXT("Patch"), ESearchCase::IgnoreCase)
+            ? TEXT("/Script/MetasoundEngine.MetaSoundPatch")
+            : TEXT("/Script/MetasoundEngine.MetaSoundSource");
+        UClass* MSClass = FindObject<UClass>(nullptr, ClassPath);
+        if (!MSClass) throw std::runtime_error("MetaSound classes not found: enable the Metasound plugin");
+
+        UFactory* Factory = MCPPropertyUtils::FindNewAssetFactory(MSClass);
+        if (!Factory) throw std::runtime_error("MetaSound factory not found: the MetasoundEditor module is not loaded");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateMetaSound", "MCP Create MetaSound"));
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(MSClass, Name, Path, Factory);
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("asset_path"), NewAsset->GetPathName());
+        Data->SetStringField(TEXT("class"),      NewAsset->GetClass()->GetName());
+        return SuccessWithData(Data);
     }));
 
     // get_audio_info
