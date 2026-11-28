@@ -1,6 +1,7 @@
 #include "UnrealMCPProModule.h"
 #include "MCPWebSocketClient.h"
 #include "MCPCommandRouter.h"
+#include "Editor/EditorPerformanceSettings.h"
 #include "Commands/MCPProjectCommands.h"
 #include "Commands/MCPLevelCommands.h"
 #include "Commands/MCPActorCommands.h"
@@ -89,6 +90,18 @@ void FUnrealMCPProModule::StartupModule()
     FMCPUndoCommands::Register(CommandRouter.ToSharedRef());
 
     UE_LOG(LogTemp, Log, TEXT("[MCP] Registered %d command handlers"), CommandRouter->GetHandlerCount());
+
+    // The AI drives the editor while another window (terminal, chat) has focus. With the default
+    // "Use Less CPU when in Background" the editor ticks a few times per second, which makes
+    // every command, viewport capture and PIE crawl. Turn it off for this session only (not saved).
+    if (UEditorPerformanceSettings* Perf = GetMutableDefault<UEditorPerformanceSettings>())
+    {
+        if (Perf->bThrottleCPUWhenNotForeground)
+        {
+            Perf->bThrottleCPUWhenNotForeground = false;
+            UE_LOG(LogTemp, Log, TEXT("[MCP] Disabled 'Use Less CPU when in Background' for this session so MCP commands run at full speed"));
+        }
+    }
 
     WebSocketClient = MakeShared<FMCPWebSocketClient>(CommandRouter.ToSharedRef());
     WebSocketClient->Start();

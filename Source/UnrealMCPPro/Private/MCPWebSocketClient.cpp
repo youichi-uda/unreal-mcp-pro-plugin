@@ -32,7 +32,7 @@ void FMCPWebSocketClient::Start()
             OnTick(DeltaTime);
             return true;
         }),
-        0.1f // tick every 100ms
+        0.0f // every frame: commands are drained here
     );
 
     UE_LOG(LogTemp, Log, TEXT("[MCP] WebSocket client started, scanning ports %d-%d"), BASE_PORT, MAX_PORT);
@@ -70,6 +70,13 @@ bool FMCPWebSocketClient::IsConnected() const
 
 void FMCPWebSocketClient::OnTick(float DeltaTime)
 {
+    TPair<int32, FString> Msg;
+    int32 Budget = 64;
+    while (Budget-- > 0 && PendingMessages.Dequeue(Msg))
+    {
+        ProcessMessage(Msg.Key, Msg.Value);
+    }
+
     TimeSinceLastReconnect += DeltaTime;
     if (TimeSinceLastReconnect >= RECONNECT_INTERVAL)
     {
@@ -90,7 +97,11 @@ void FMCPWebSocketClient::TryConnect()
         }
 
         FString Url = FString::Printf(TEXT("ws://127.0.0.1:%d"), Port);
-        TSharedPtr<IWebSocket> WebSocket = FWebSocketsModule::Get().CreateWebSocket(Url, TEXT("ws"));
+        // libwebsockets sends "Origin: http://127.0.0.1"; this header (which browsers cannot set
+        // on a WebSocket) tells the MCP server the connection comes from the editor plugin.
+        TMap<FString, FString> UpgradeHeaders;
+        UpgradeHeaders.Add(TEXT("X-Unreal-MCP-Client"), TEXT("UnrealMCPPro"));
+        TSharedPtr<IWebSocket> WebSocket = FWebSocketsModule::Get().CreateWebSocket(Url, TEXT("ws"), UpgradeHeaders);
 
         int32 CapturedPort = Port;
 
@@ -138,11 +149,8 @@ void FMCPWebSocketClient::OnClosed(int32 Port, int32 StatusCode, const FString& 
 
 void FMCPWebSocketClient::OnMessage(int32 Port, const FString& Message)
 {
-    // Process on GameThread
-    AsyncTask(ENamedThreads::GameThread, [this, Port, Message]()
-    {
-        ProcessMessage(Port, Message);
-    });
+    // Executed in OnTick from the core ticker, never in the middle of a world tick
+    PendingMessages.Enqueue(TPair<int32, FString>(Port, Message));
 }
 
 void FMCPWebSocketClient::ProcessMessage(int32 Port, const FString& Message)
