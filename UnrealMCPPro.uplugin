@@ -1,9 +1,9 @@
 {
 	"FileVersion": 3,
-	"Version": 3,
-	"VersionName": "1.0.3",
+	"Version": 4,
+	"VersionName": "1.1.0",
 	"FriendlyName": "Unreal MCP Pro",
-	"Description": "Full-featured MCP server integration for AI-assisted Unreal Engine development. Provides 168 tools across 39 categories.",
+	"Description": "MCP integration for AI-assisted Unreal Engine development: 202 tools across 39 categories. Built for UE 5.7+, verified on 5.8.",
 	"Category": "Editor",
 	"CreatedBy": "UnrealMCPPro",
 	"EnabledByDefault": true,

@@ -18,7 +18,7 @@
 
 ---
 
-**UnrealMCPPro** is a C++ editor plugin for Unreal Engine 5.7 that enables AI assistants (Claude, GPT, etc.) to directly control the Unreal Editor through the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/). It provides **200+ command handlers across 39 categories**, covering nearly every aspect of UE5 development — from spawning actors and creating materials to managing Blueprints, Niagara systems, and Level Sequences.
+**UnrealMCPPro** is a C++ editor plugin for Unreal Engine 5.7+ (verified on 5.8) that enables AI assistants (Claude, GPT, etc.) to directly control the Unreal Editor through the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/). It provides **202 tools across 39 categories**, covering nearly every aspect of UE5 development — from spawning actors and creating materials to managing Blueprints, Niagara systems, and Level Sequences.
 
 ## Key Benefits
 
@@ -29,7 +29,8 @@
 
 ## Requirements
 
-- Unreal Engine 5.7+
+- Unreal Engine 5.7+ (built and live-tested on 5.8.4)
+- Python Editor Script Plugin (enabled automatically; used by `retarget_skeleton` and `execute_python`)
 - A compatible MCP server (included with the [itch.io download](https://y1uda.itch.io/unreal-mcp-pro))
 - Node.js 18+ (for the MCP server)
 
@@ -61,7 +62,7 @@ AI Assistant (Claude/GPT)
         ↕ WebSocket (JSON-RPC 2.0, port 6705-6709)
    UnrealMCPPro Plugin
         ↕ Unreal Editor C++ API
-   Unreal Engine 5.7
+   Unreal Engine 5.7+
 ```
 
 The plugin runs a WebSocket client that connects to the MCP server. Commands arrive as JSON-RPC 2.0 requests, get dispatched to the appropriate handler, execute Unreal Editor API calls, and return structured JSON results.
@@ -75,7 +76,7 @@ The plugin runs a WebSocket client that connects to the MCP server. Commands arr
 | **Actor** | 11 | Spawn, delete, find, rename, duplicate, select, tag, group actors |
 | **Transform** | 5 | Set/get world & relative transforms, mobility, snap to ground |
 | **Component** | 6 | Add, remove, list components, get/set properties |
-| **Blueprint** | 6 | Create, compile, add components, set defaults, add variables |
+| **Blueprint** | 11 | Create, compile, components, defaults, variables, event graph nodes (events, function calls, pin links) |
 | **Material** | 6 | Create materials & instances, set parameters, assign to actors |
 | **Material Editor** | 5 | Add/connect expression nodes, set values, inspect graphs |
 | **Lighting** | 6 | Add lights (point/spot/directional/rect), Lumen settings, skylight |
@@ -115,7 +116,7 @@ The plugin runs a WebSocket client that connects to the MCP server. Commands arr
 ## Tool Catalog
 
 <details>
-<summary><strong>Click to expand full tool list (200+ tools)</strong></summary>
+<summary><strong>Click to expand full tool list (202 tools)</strong></summary>
 
 ### Actor Tools
 - `spawn_actor` — Spawn an actor by class with location/rotation
@@ -142,7 +143,12 @@ The plugin runs a WebSocket client that connects to the MCP server. Commands arr
 - `get_blueprint_info` — Inspect Blueprint details
 - `add_blueprint_component` — Add component to BP
 - `set_blueprint_default` — Set default property values
-- `create_blueprint_variable` — Add variables
+- `create_blueprint_variable` — Add variables (UE5 pin types, default values)
+- `add_blueprint_event` — Add BeginPlay/Tick/overlap or component-bound events
+- `add_blueprint_function_node` — Add a function call (optionally on a component), chained after a node
+- `connect_blueprint_pins` — Connect exec/data pins
+- `set_blueprint_pin_value` — Set input pin defaults
+- `get_blueprint_graph` — List nodes, pins and links
 
 ### Material Tools
 - `create_material` / `create_material_instance` — Create materials
@@ -240,7 +246,7 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 ---
 
-**UnrealMCPPro** は、Unreal Engine 5.7 用の C++ エディタプラグインです。[Model Context Protocol (MCP)](https://modelcontextprotocol.io/) を通じて、AI アシスタント（Claude、GPT など）が Unreal Editor を直接操作できるようにします。**39 カテゴリ、200 以上のコマンドハンドラ**を提供し、アクターの配置からマテリアル作成、ブループリント管理、Niagara システム、レベルシーケンスまで、UE5 開発のほぼ全ての領域をカバーします。
+**UnrealMCPPro** は、Unreal Engine 5.7 以降（5.8 で検証）用の C++ エディタプラグインです。[Model Context Protocol (MCP)](https://modelcontextprotocol.io/) を通じて、AI アシスタント（Claude、GPT など）が Unreal Editor を直接操作できるようにします。**39 カテゴリ、200 以上のコマンドハンドラ**を提供し、アクターの配置からマテリアル作成、ブループリント管理、Niagara システム、レベルシーケンスまで、UE5 開発のほぼ全ての領域をカバーします。
 
 ## 主な特長
 
@@ -251,7 +257,8 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 ## 必要環境
 
-- Unreal Engine 5.7 以上
+- Unreal Engine 5.7 以上（5.8.4 でビルドと実機テスト済み）
+- Python Editor Script Plugin（自動で有効化。`retarget_skeleton` と `execute_python` が使用）
 - 対応する MCP サーバー（[itch.io](https://y1uda.itch.io/unreal-mcp-pro) からダウンロード）
 - Node.js 18+（MCP サーバー用）
 
@@ -283,7 +290,7 @@ AI アシスタント (Claude/GPT)
         ↕ WebSocket (JSON-RPC 2.0, ポート 6705-6709)
    UnrealMCPPro プラグイン
         ↕ Unreal Editor C++ API
-   Unreal Engine 5.7
+   Unreal Engine 5.7+
 ```
 
 ## 機能一覧
@@ -295,7 +302,7 @@ AI アシスタント (Claude/GPT)
 | **アクター** | 11 | スポーン、削除、検索、リネーム、複製、選択、タグ、グループ |
 | **トランスフォーム** | 5 | ワールド/相対トランスフォーム、モビリティ、地面スナップ |
 | **コンポーネント** | 6 | 追加、削除、一覧、プロパティ取得/設定 |
-| **ブループリント** | 6 | 作成、コンパイル、コンポーネント追加、デフォルト値設定、変数追加 |
+| **ブループリント** | 11 | 作成、コンパイル、コンポーネント、デフォルト値、変数、イベントグラフのノード（イベント、関数呼び出し、ピン接続） |
 | **マテリアル** | 6 | マテリアル/インスタンス作成、パラメータ設定、アクターへの割り当て |
 | **マテリアルエディタ** | 5 | エクスプレッションノード追加/接続、値設定、グラフ取得 |
 | **ライティング** | 6 | ライト追加、Lumen 設定、スカイライト |
