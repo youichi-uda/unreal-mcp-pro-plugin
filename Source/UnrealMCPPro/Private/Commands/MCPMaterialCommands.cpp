@@ -114,11 +114,46 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         else if (ParamType == TEXT("vector"))
         {
-            FLinearColor Color(
-                GetFloat(Params, TEXT("r"), 1.f),
-                GetFloat(Params, TEXT("g"), 1.f),
-                GetFloat(Params, TEXT("b"), 1.f),
-                GetFloat(Params, TEXT("a"), 1.f));
+            // Accept `value` as "r,g,b[,a]" / "#RRGGBB" / [r,g,b,a] / {r,g,b,a},
+            // or the individual r/g/b/a fields (legacy).
+            FLinearColor Color(1.f, 1.f, 1.f, 1.f);
+            bool bHaveColor = false;
+            const TSharedPtr<FJsonValue> V = Params->TryGetField(TEXT("value"));
+            if (V.IsValid())
+            {
+                FString Str;
+                const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+                const TSharedPtr<FJsonObject>* Obj = nullptr;
+                if (V->TryGetString(Str) && !Str.IsEmpty())
+                {
+                    Color = MCPTypeParser::ParseColor(Str);
+                    bHaveColor = true;
+                }
+                else if (V->TryGetArray(Arr) && Arr && Arr->Num() >= 3)
+                {
+                    Color = FLinearColor(
+                        (float)(*Arr)[0]->AsNumber(), (float)(*Arr)[1]->AsNumber(), (float)(*Arr)[2]->AsNumber(),
+                        Arr->Num() >= 4 ? (float)(*Arr)[3]->AsNumber() : 1.f);
+                    bHaveColor = true;
+                }
+                else if (V->TryGetObject(Obj) && Obj && Obj->IsValid())
+                {
+                    Color = FLinearColor(
+                        GetFloat(*Obj, TEXT("r"), 0.f), GetFloat(*Obj, TEXT("g"), 0.f),
+                        GetFloat(*Obj, TEXT("b"), 0.f), GetFloat(*Obj, TEXT("a"), 1.f));
+                    bHaveColor = true;
+                }
+            }
+            if (!bHaveColor)
+            {
+                if (!HasParam(Params, TEXT("r")) && !HasParam(Params, TEXT("g")) && !HasParam(Params, TEXT("b")))
+                    throw std::runtime_error("vector parameter needs value as 'r,g,b[,a]', '#RRGGBB', [r,g,b,a] or {r,g,b,a}");
+                Color = FLinearColor(
+                    GetFloat(Params, TEXT("r"), 0.f),
+                    GetFloat(Params, TEXT("g"), 0.f),
+                    GetFloat(Params, TEXT("b"), 0.f),
+                    GetFloat(Params, TEXT("a"), 1.f));
+            }
             UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(MIC, FName(*ParamName), Color);
         }
         else if (ParamType == TEXT("texture"))

@@ -89,13 +89,82 @@ void FMCPMaterialEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString ToExpr        = GetStr(Params, TEXT("to_expression"), TEXT(""));
         const FString ToPin         = GetStr(Params, TEXT("to_pin"), TEXT(""));
 
+        // Target may be the material's output node: to_property="BaseColor", or to_expression="Material"/"Output"
+        FString ToProperty = GetStr(Params, TEXT("to_property"), TEXT(""));
+        if (ToProperty.IsEmpty() && (ToExpr.Equals(TEXT("Material"), ESearchCase::IgnoreCase)
+            || ToExpr.Equals(TEXT("Output"), ESearchCase::IgnoreCase)
+            || ToExpr.Equals(TEXT("MaterialOutput"), ESearchCase::IgnoreCase)))
+        {
+            ToProperty = ToPin;
+        }
+
         if (MaterialPath.IsEmpty()) throw std::runtime_error("material_path is required");
         if (FromExpr.IsEmpty())     throw std::runtime_error("from_expression is required");
-        if (ToExpr.IsEmpty())       throw std::runtime_error("to_expression is required");
+        if (ToExpr.IsEmpty() && ToProperty.IsEmpty())
+            throw std::runtime_error("to_expression (or to_property for a material output pin such as BaseColor) is required");
 
         UMaterial* Material = LoadObject<UMaterial>(nullptr, *MaterialPath);
         if (!Material)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Material not found: %s"), *MaterialPath)));
+
+        if (!ToProperty.IsEmpty())
+        {
+            static const TMap<FString, EMaterialProperty> PropMap = {
+                { TEXT("basecolor"),           MP_BaseColor },
+                { TEXT("metallic"),            MP_Metallic },
+                { TEXT("specular"),            MP_Specular },
+                { TEXT("roughness"),           MP_Roughness },
+                { TEXT("anisotropy"),          MP_Anisotropy },
+                { TEXT("emissive"),            MP_EmissiveColor },
+                { TEXT("emissivecolor"),       MP_EmissiveColor },
+                { TEXT("opacity"),             MP_Opacity },
+                { TEXT("opacitymask"),         MP_OpacityMask },
+                { TEXT("normal"),              MP_Normal },
+                { TEXT("tangent"),             MP_Tangent },
+                { TEXT("worldpositionoffset"), MP_WorldPositionOffset },
+                { TEXT("subsurfacecolor"),     MP_SubsurfaceColor },
+                { TEXT("customdata0"),         MP_CustomData0 },
+                { TEXT("clearcoat"),           MP_CustomData0 },
+                { TEXT("customdata1"),         MP_CustomData1 },
+                { TEXT("clearcoatroughness"),  MP_CustomData1 },
+                { TEXT("ambientocclusion"),    MP_AmbientOcclusion },
+                { TEXT("refraction"),          MP_Refraction },
+                { TEXT("pixeldepthoffset"),    MP_PixelDepthOffset },
+                { TEXT("shadingmodel"),        MP_ShadingModel },
+            };
+            FString Key = ToProperty.ToLower();
+            Key.ReplaceInline(TEXT(" "), TEXT(""));
+            Key.ReplaceInline(TEXT("_"), TEXT(""));
+            if (Key.StartsWith(TEXT("mp"))) Key.RightChopInline(2);
+            const EMaterialProperty* Prop = PropMap.Find(Key);
+            if (!Prop)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                    TEXT("Unknown material output '%s'. Valid: BaseColor, Metallic, Specular, Roughness, Anisotropy, EmissiveColor, Opacity, OpacityMask, Normal, Tangent, WorldPositionOffset, SubsurfaceColor, CustomData0, CustomData1, AmbientOcclusion, Refraction, PixelDepthOffset, ShadingModel"),
+                    *ToProperty)));
+
+            UMaterialExpression* SrcOnly = nullptr;
+            for (UMaterialExpression* Expr : Material->GetExpressions())
+            {
+                if (Expr && Expr->GetName() == FromExpr) { SrcOnly = Expr; break; }
+            }
+            if (!SrcOnly) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Expression not found: %s"), *FromExpr)));
+
+            FScopedTransaction PropTransaction(NSLOCTEXT("MCP", "ConnectMaterialProperty", "MCP Connect Material Output"));
+            Material->Modify();
+            if (!UMaterialEditingLibrary::ConnectMaterialProperty(SrcOnly, FromPin, *Prop))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                    TEXT("ConnectMaterialProperty failed (output pin '%s' on %s; is '%s' used by this material's shading model/domain?)"),
+                    *FromPin, *FromExpr, *ToProperty)));
+
+            UMaterialEditingLibrary::RecompileMaterial(Material);
+
+            TSharedPtr<FJsonObject> PData = MakeShared<FJsonObject>();
+            PData->SetStringField(TEXT("from"),     FromExpr);
+            PData->SetStringField(TEXT("from_pin"), FromPin);
+            PData->SetStringField(TEXT("to"),       TEXT("Material"));
+            PData->SetStringField(TEXT("to_property"), ToProperty);
+            return SuccessWithData(PData);
+        }
 
         // Find source and destination expressions by name
         UMaterialExpression* SrcExpr = nullptr;

@@ -14,6 +14,9 @@
 #include "Factories/BlueprintFactory.h"
 #include "UObject/SavePackage.h"
 #include "PackageTools.h"
+#include "EdGraphSchema_K2.h"
+#include "Engine/InheritableComponentHandler.h"
+#include "GameFramework/Actor.h"
 
 void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -122,17 +125,92 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UObject* CDO = BP->GeneratedClass ? BP->GeneratedClass->GetDefaultObject() : nullptr;
         if (!CDO) throw std::runtime_error("Blueprint CDO unavailable; compile first");
 
-        FProperty* Prop = CDO->GetClass()->FindPropertyByName(FName(*PropName));
-        if (!Prop) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Property not found: %s"), *PropName)));
+        const FString ComponentName = GetStr(Params, TEXT("component"), TEXT(""));
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetBPDefault", "MCP Set Blueprint Default"));
-        CDO->Modify();
 
-        void* ValAddr = Prop->ContainerPtrToValuePtr<void>(CDO);
-        Prop->ImportText_Direct(*PropValue, ValAddr, CDO, PPF_None);
+        // Resolve the object whose default we edit: the CDO, or a component template.
+        UObject* Target = CDO;
+        FString TargetKind = TEXT("class_default_object");
+        if (!ComponentName.IsEmpty())
+        {
+            Target = nullptr;
+            const FName CompFName(*ComponentName);
+
+            // 1) Components added via the SCS of this Blueprint or one of its parent Blueprints.
+            for (UBlueprint* Cur = BP; Cur && !Target;
+                 Cur = Cast<UBlueprint>(Cur->ParentClass ? Cur->ParentClass->ClassGeneratedBy : nullptr))
+            {
+                if (!Cur->SimpleConstructionScript) continue;
+                for (USCS_Node* Node : Cur->SimpleConstructionScript->GetAllNodes())
+                {
+                    if (!Node || Node->GetVariableName() != CompFName) continue;
+                    if (Cur == BP)
+                    {
+                        Target = Node->ComponentTemplate;
+                        TargetKind = TEXT("scs_component_template");
+                    }
+                    else if (UInheritableComponentHandler* ICH = BP->GetInheritableComponentHandler(true))
+                    {
+                        // Inherited from a parent Blueprint: edit (or create) an override template
+                        ICH->Modify();
+                        const FComponentKey Key(Node);
+                        Target = ICH->GetOverridenComponentTemplate(Key);
+                        if (!Target) Target = ICH->CreateOverridenComponentTemplate(Key);
+                        TargetKind = TEXT("inherited_component_override");
+                    }
+                    break;
+                }
+            }
+
+            // 2) Native components (created in C++ constructors) live on the CDO.
+            if (!Target)
+            {
+                if (AActor* ActorCDO = Cast<AActor>(CDO))
+                {
+                    TInlineComponentArray<UActorComponent*> Comps;
+                    ActorCDO->GetComponents(Comps);
+                    for (UActorComponent* C : Comps)
+                    {
+                        if (C && C->GetFName() == CompFName)
+                        {
+                            Target = C;
+                            TargetKind = TEXT("native_component");
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!Target)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                    TEXT("Component '%s' not found in Blueprint '%s' (checked SCS, parent Blueprints and native components)"),
+                    *ComponentName, *BPPath)));
+        }
+
+        FProperty* Prop = Target->GetClass()->FindPropertyByName(FName(*PropName));
+        if (!Prop)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Property '%s' not found on %s"), *PropName, *Target->GetClass()->GetName())));
+
+        Target->Modify();
+        void* ValAddr = Prop->ContainerPtrToValuePtr<void>(Target);
+        const TCHAR* ImportResult = Prop->ImportText_Direct(*PropValue, ValAddr, Target, PPF_None);
+        if (!ImportResult)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Could not parse value '%s' for property '%s' (%s)"), *PropValue, *PropName, *Prop->GetCPPType())));
+
+        FString NewValue;
+        Prop->ExportTextItem_Direct(NewValue, ValAddr, nullptr, Target, PPF_None);
 
         FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
-        return Success();
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("property"),    PropName);
+        Data->SetStringField(TEXT("value"),       NewValue);
+        Data->SetStringField(TEXT("target"),      Target->GetName());
+        Data->SetStringField(TEXT("target_kind"), TargetKind);
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
@@ -219,9 +297,10 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
         ThrowIfPIE();
-        const FString BPPath   = GetStr(Params, TEXT("blueprint_path"), TEXT(""));
-        const FString VarName  = GetStr(Params, TEXT("var_name"),       TEXT(""));
-        const FString VarType  = GetStr(Params, TEXT("var_type"),       TEXT("bool"));
+        const FString BPPath       = GetStr(Params, TEXT("blueprint_path"), TEXT(""));
+        const FString VarName      = GetStr(Params, TEXT("var_name"),       TEXT(""));
+        const FString VarType      = GetStr(Params, TEXT("var_type"),       TEXT("bool"));
+        const FString DefaultValue = GetStr(Params, TEXT("default_value"),  TEXT(""));
 
         if (BPPath.IsEmpty())  throw std::runtime_error("blueprint_path is required");
         if (VarName.IsEmpty()) throw std::runtime_error("var_name is required");
@@ -229,33 +308,94 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *BPPath);
         if (!BP) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Blueprint not found: %s"), *BPPath)));
 
+        // Build a UE5-correct pin type
+        FEdGraphPinType PinType;
+        const FString T = VarType.ToLower();
+        auto SetStruct = [&PinType](UScriptStruct* S)
+        {
+            PinType.PinCategory = UEdGraphSchema_K2::PC_Struct;
+            PinType.PinSubCategoryObject = S;
+        };
+        if      (T == TEXT("bool") || T == TEXT("boolean"))                      PinType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
+        else if (T == TEXT("int") || T == TEXT("integer") || T == TEXT("int32"))  PinType.PinCategory = UEdGraphSchema_K2::PC_Int;
+        else if (T == TEXT("int64"))                                             PinType.PinCategory = UEdGraphSchema_K2::PC_Int64;
+        else if (T == TEXT("byte"))                                              PinType.PinCategory = UEdGraphSchema_K2::PC_Byte;
+        else if (T == TEXT("float") || T == TEXT("double") || T == TEXT("real"))
+        {
+            // UE5 Blueprint "Float" variables are real pins with double precision
+            PinType.PinCategory    = UEdGraphSchema_K2::PC_Real;
+            PinType.PinSubCategory = UEdGraphSchema_K2::PC_Double;
+        }
+        else if (T == TEXT("string"))    PinType.PinCategory = UEdGraphSchema_K2::PC_String;
+        else if (T == TEXT("name"))      PinType.PinCategory = UEdGraphSchema_K2::PC_Name;
+        else if (T == TEXT("text"))      PinType.PinCategory = UEdGraphSchema_K2::PC_Text;
+        else if (T == TEXT("vector"))    SetStruct(TBaseStructure<FVector>::Get());
+        else if (T == TEXT("vector2d"))  SetStruct(TBaseStructure<FVector2D>::Get());
+        else if (T == TEXT("rotator"))   SetStruct(TBaseStructure<FRotator>::Get());
+        else if (T == TEXT("transform")) SetStruct(TBaseStructure<FTransform>::Get());
+        else if (T == TEXT("color") || T == TEXT("linearcolor")) SetStruct(TBaseStructure<FLinearColor>::Get());
+        else
+        {
+            // Fall back to a reflected struct, enum or object class by name / path
+            UObject* Found = nullptr;
+            if (VarType.StartsWith(TEXT("/")))
+                Found = LoadObject<UObject>(nullptr, *VarType);
+            if (!Found) Found = FindFirstObject<UScriptStruct>(*VarType, EFindFirstObjectOptions::NativeFirst);
+            if (!Found) Found = FindFirstObject<UEnum>(*VarType, EFindFirstObjectOptions::NativeFirst);
+            if (!Found) Found = FindFirstObject<UClass>(*VarType, EFindFirstObjectOptions::NativeFirst);
+            if (UBlueprint* TypeBP = Cast<UBlueprint>(Found)) Found = TypeBP->GeneratedClass;
+
+            if (UScriptStruct* S = Cast<UScriptStruct>(Found))
+            {
+                SetStruct(S);
+            }
+            else if (UEnum* E = Cast<UEnum>(Found))
+            {
+                PinType.PinCategory = UEdGraphSchema_K2::PC_Byte;
+                PinType.PinSubCategoryObject = E;
+            }
+            else if (UClass* C = Cast<UClass>(Found))
+            {
+                PinType.PinCategory = UEdGraphSchema_K2::PC_Object;
+                PinType.PinSubCategoryObject = C;
+            }
+            else
+            {
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                    TEXT("Unknown variable type '%s'. Use Bool, Int, Int64, Byte, Float, String, Name, Text, Vector, Vector2D, Rotator, Transform, Color, or a struct/enum/class name or path."),
+                    *VarType)));
+            }
+        }
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateBPVar", "MCP Create Blueprint Variable"));
         BP->Modify();
 
-        // Build pin type
-        FEdGraphPinType PinType;
-        PinType.PinCategory = FName(*VarType);
+        if (!FBlueprintEditorUtils::AddMemberVariable(BP, FName(*VarName), PinType, DefaultValue))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Failed to add variable '%s' (name already in use?)"), *VarName)));
 
-        // Map common type names to proper pin categories
-        static const TMap<FString,FName> TypeMap = {
-            {TEXT("bool"),    UEdGraphSchema_K2::PC_Boolean},
-            {TEXT("int"),     UEdGraphSchema_K2::PC_Int},
-            {TEXT("int64"),   UEdGraphSchema_K2::PC_Int64},
-            {TEXT("float"),   UEdGraphSchema_K2::PC_Real},
-            {TEXT("double"),  UEdGraphSchema_K2::PC_Real},
-            {TEXT("string"),  UEdGraphSchema_K2::PC_String},
-            {TEXT("name"),    UEdGraphSchema_K2::PC_Name},
-            {TEXT("text"),    UEdGraphSchema_K2::PC_Text},
-            {TEXT("vector"),  UEdGraphSchema_K2::PC_Struct},
-        };
-        if (const FName* Mapped = TypeMap.Find(VarType.ToLower()))
-            PinType.PinCategory = *Mapped;
+        // Compile so the variable exists on the generated class / CDO with its default value
+        FKismetEditorUtilities::CompileBlueprint(BP);
 
-        FBlueprintEditorUtils::AddMemberVariable(BP, FName(*VarName), PinType);
+        FString AppliedDefault;
+        if (BP->GeneratedClass)
+        {
+            if (FProperty* Prop = BP->GeneratedClass->FindPropertyByName(FName(*VarName)))
+            {
+                UObject* CDO = BP->GeneratedClass->GetDefaultObject();
+                Prop->ExportTextItem_Direct(AppliedDefault, Prop->ContainerPtrToValuePtr<void>(CDO), nullptr, CDO, PPF_None);
+            }
+        }
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("var_name"), VarName);
-        Data->SetStringField(TEXT("var_type"), PinType.PinCategory.ToString());
+        Data->SetStringField(TEXT("var_name"),     VarName);
+        Data->SetStringField(TEXT("pin_category"), PinType.PinCategory.ToString());
+        if (!PinType.PinSubCategory.IsNone())
+            Data->SetStringField(TEXT("pin_sub_category"), PinType.PinSubCategory.ToString());
+        if (PinType.PinSubCategoryObject.IsValid())
+            Data->SetStringField(TEXT("pin_sub_category_object"), PinType.PinSubCategoryObject->GetPathName());
+        Data->SetStringField(TEXT("default_value"), AppliedDefault);
+        Data->SetBoolField  (TEXT("compiled"),      BP->Status != BS_Error);
         return SuccessWithData(Data);
     }));
 }

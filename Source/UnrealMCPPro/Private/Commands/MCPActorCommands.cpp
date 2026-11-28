@@ -15,6 +15,13 @@
 #include "ActorFactories/ActorFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Kismet2/ComponentEditorUtils.h"
+#include "Engine/Blueprint.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/SkeletalMeshActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 
 void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -27,21 +34,73 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         ThrowIfPIE();
         UWorld* World = GetEditorWorld();
 
-        const FString ClassName = GetStr(Params, TEXT("class"), TEXT(""));
-        if (ClassName.IsEmpty()) throw std::runtime_error("class is required");
+        const FString ClassName    = GetStr(Params, TEXT("class"), TEXT(""));
+        const FString TemplatePath = GetStr(Params, TEXT("template"), TEXT(""));
+        if (ClassName.IsEmpty() && TemplatePath.IsEmpty())
+            throw std::runtime_error("class or template is required");
 
-        // Resolve class
+        // Resolve class (short name, full path, or Blueprint asset path)
         UClass* SpawnClass = nullptr;
-        for (TObjectIterator<UClass> It; It; ++It)
+        if (!ClassName.IsEmpty())
         {
-            if (It->GetName() == ClassName || It->GetPathName() == ClassName)
+            for (TObjectIterator<UClass> It; It; ++It)
             {
-                SpawnClass = *It;
-                break;
+                if (It->GetName() == ClassName || It->GetPathName() == ClassName)
+                {
+                    SpawnClass = *It;
+                    break;
+                }
+            }
+            if (!SpawnClass && ClassName.StartsWith(TEXT("/")))
+            {
+                if (UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *ClassName))
+                    SpawnClass = BP->GeneratedClass;
+                else
+                    SpawnClass = LoadObject<UClass>(nullptr, *ClassName);
+            }
+            if (!SpawnClass || !SpawnClass->IsChildOf(AActor::StaticClass()))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Unknown actor class: %s"), *ClassName)));
+        }
+
+        // Resolve template asset: Blueprint -> its generated class,
+        // StaticMesh -> StaticMeshActor with that mesh, SkeletalMesh -> SkeletalMeshActor.
+        UStaticMesh*   TemplateStaticMesh   = nullptr;
+        USkeletalMesh* TemplateSkeletalMesh = nullptr;
+        if (!TemplatePath.IsEmpty())
+        {
+            UObject* TemplateObj = LoadObject<UObject>(nullptr, *TemplatePath);
+            if (!TemplateObj)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Template asset not found: %s"), *TemplatePath)));
+
+            if (UBlueprint* BP = Cast<UBlueprint>(TemplateObj))
+            {
+                if (!BP->GeneratedClass || !BP->GeneratedClass->IsChildOf(AActor::StaticClass()))
+                    throw std::runtime_error("Template Blueprint is not an Actor Blueprint (or is not compiled)");
+                SpawnClass = BP->GeneratedClass;
+            }
+            else if (UClass* AsClass = Cast<UClass>(TemplateObj))
+            {
+                if (!AsClass->IsChildOf(AActor::StaticClass()))
+                    throw std::runtime_error("Template class is not an Actor class");
+                SpawnClass = AsClass;
+            }
+            else if (UStaticMesh* SM = Cast<UStaticMesh>(TemplateObj))
+            {
+                TemplateStaticMesh = SM;
+                if (!SpawnClass) SpawnClass = AStaticMeshActor::StaticClass();
+            }
+            else if (USkeletalMesh* SK = Cast<USkeletalMesh>(TemplateObj))
+            {
+                TemplateSkeletalMesh = SK;
+                if (!SpawnClass) SpawnClass = ASkeletalMeshActor::StaticClass();
+            }
+            else
+            {
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                    TEXT("Unsupported template asset type '%s'. Use a Blueprint, Actor class, StaticMesh or SkeletalMesh."),
+                    *TemplateObj->GetClass()->GetName())));
             }
         }
-        if (!SpawnClass || !SpawnClass->IsChildOf(AActor::StaticClass()))
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Unknown actor class: %s"), *ClassName)));
 
         FVector Loc(
             GetFloat(Params, TEXT("x"), 0.f),
@@ -72,6 +131,32 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             NewActor->SetActorLabel(Label);
         }
 
+        FString AppliedMesh;
+        if (TemplateStaticMesh)
+        {
+            UStaticMeshComponent* SMC = NewActor->FindComponentByClass<UStaticMeshComponent>();
+            if (!SMC)
+            {
+                NewActor->Destroy();
+                throw std::runtime_error("Spawned actor has no StaticMeshComponent to receive the template mesh");
+            }
+            SMC->Modify();
+            SMC->SetStaticMesh(TemplateStaticMesh);
+            AppliedMesh = TemplateStaticMesh->GetPathName();
+        }
+        else if (TemplateSkeletalMesh)
+        {
+            USkeletalMeshComponent* SKC = NewActor->FindComponentByClass<USkeletalMeshComponent>();
+            if (!SKC)
+            {
+                NewActor->Destroy();
+                throw std::runtime_error("Spawned actor has no SkeletalMeshComponent to receive the template mesh");
+            }
+            SKC->Modify();
+            SKC->SetSkeletalMeshAsset(TemplateSkeletalMesh);
+            AppliedMesh = TemplateSkeletalMesh->GetPathName();
+        }
+
         // Mark package dirty
         NewActor->MarkPackageDirty();
 
@@ -79,6 +164,8 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("actor_label"), NewActor->GetActorLabel());
         Data->SetStringField(TEXT("actor_path"),  NewActor->GetPathName());
         Data->SetStringField(TEXT("class"),       NewActor->GetClass()->GetName());
+        if (!TemplatePath.IsEmpty()) Data->SetStringField(TEXT("template"), TemplatePath);
+        if (!AppliedMesh.IsEmpty())  Data->SetStringField(TEXT("mesh"), AppliedMesh);
         return SuccessWithData(Data);
     }));
 
