@@ -8,7 +8,33 @@
 #include "HAL/PlatformProcess.h"
 #include "Interfaces/IProjectManager.h"
 #include "LightingBuildOptions.h"
+#include "HAL/FileManager.h"
+#include "Misc/DateTime.h"
+#include "Misc/App.h"
+#include "Misc/EngineVersion.h"
 #include <stdexcept>
+
+namespace
+{
+    // State of the single background packaging job started by package_project
+    struct FMCPPackageJob
+    {
+        FProcHandle Handle;
+        uint32      Pid = 0;
+        FString     PackageLogPath;
+        FString     OutputDir;
+        FString     Platform;
+        FString     Config;
+        FDateTime   StartTime;
+        int32       ReturnCode = -1;
+
+        static FMCPPackageJob& Get()
+        {
+            static FMCPPackageJob Instance;
+            return Instance;
+        }
+    };
+}
 
 void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -28,10 +54,15 @@ void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         else if (Quality == TEXT("High"))       BuildQuality = Quality_High;
         else if (Quality == TEXT("Production")) BuildQuality = Quality_Production;
 
+        else if (Quality != TEXT("Preview"))
+            throw std::runtime_error("quality must be one of Preview, Medium, High, Production");
+        Options.QualityLevel = BuildQuality;
+
         GEditor->BuildLighting(Options);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("quality"),         Quality);
+        Data->SetNumberField(TEXT("quality_level"),   (double)(int32)Options.QualityLevel);
         Data->SetBoolField  (TEXT("only_selected"),   Options.bOnlyBuildSelected);
         Data->SetBoolField  (TEXT("only_current"),    Options.bOnlyBuildCurrentLevel);
         Data->SetStringField(TEXT("result"),          TEXT("Lighting build triggered. Check the Output Log for progress."));
@@ -52,10 +83,9 @@ void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (!IFileManager::Get().FileExists(*EditorExe))
         {
-            TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-            R->SetBoolField(TEXT("success"), false);
-            R->SetStringField(TEXT("error"), FString::Printf(TEXT("UnrealEditor-Cmd not found at: %s. Run cook manually via: UnrealEditor-Cmd.exe <ProjectPath> -run=Cook -TargetPlatform=%s"), *EditorExe, *Platform));
-            return R;
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("UnrealEditor-Cmd not found at: %s. Run cook manually via: UnrealEditor-Cmd.exe <ProjectPath> -run=Cook -TargetPlatform=%s"),
+                *EditorExe, *Platform)));
         }
 
         const FString Args = FString::Printf(
@@ -76,14 +106,89 @@ void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         return SuccessWithData(Data);
     }));
 
-    // package_project
+    // package_project: launches UAT BuildCookRun in the background and tracks it.
     Router->Register(TEXT("package_project"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
-        R->SetBoolField(TEXT("success"), false);
-        R->SetStringField(TEXT("error"), TEXT("package_project: Use the Unreal Automation Tool (UAT): RunUAT.bat BuildCookRun -project=<.uproject> -platform=<Platform> -build -cook -stage -package. Or use the Platforms menu in the Unreal Editor (Platforms > Package Project)."));
-        return R;
+        ThrowIfPIE(TEXT("package_project"));
+        FMCPPackageJob& Job = FMCPPackageJob::Get();
+        if (Job.Handle.IsValid() && FPlatformProcess::IsProcRunning(Job.Handle))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("A package job is already running (pid %u, log %s). Poll get_build_status."), Job.Pid, *Job.PackageLogPath)));
+
+        const FString Platform = GetStr(Params, TEXT("platform"), TEXT("Windows"));
+        const FString Config   = GetStr(Params, TEXT("config"),   TEXT("Development"));
+        if (Config != TEXT("Development") && Config != TEXT("Shipping") && Config != TEXT("DebugGame"))
+            throw std::runtime_error("config must be Development, Shipping or DebugGame");
+
+        FString UATPlatform;
+        if      (Platform == TEXT("Windows") || Platform == TEXT("Win64")) UATPlatform = TEXT("Win64");
+        else if (Platform == TEXT("Linux"))   UATPlatform = TEXT("Linux");
+        else if (Platform == TEXT("Android")) UATPlatform = TEXT("Android");
+        else if (Platform == TEXT("IOS"))     UATPlatform = TEXT("IOS");
+        else if (Platform == TEXT("Mac"))     UATPlatform = TEXT("Mac");
+        else throw std::runtime_error("platform must be Windows, Linux, Android, IOS or Mac");
+
+        const FString ProjectPath = FPaths::ConvertRelativePathToFull(FPaths::GetProjectFilePath());
+        FString OutputDir = GetStr(Params, TEXT("output_dir"), TEXT(""));
+        if (OutputDir.IsEmpty())
+            OutputDir = FPaths::ProjectSavedDir() / TEXT("MCPPackages") / UATPlatform;
+        OutputDir = FPaths::ConvertRelativePathToFull(OutputDir);
+        IFileManager::Get().MakeDirectory(*OutputDir, true);
+
+#if PLATFORM_WINDOWS
+        const FString RunUAT = FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / TEXT("Build/BatchFiles/RunUAT.bat"));
+#else
+        const FString RunUAT = FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / TEXT("Build/BatchFiles/RunUAT.sh"));
+#endif
+        if (!IFileManager::Get().FileExists(*RunUAT))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("RunUAT not found: %s"), *RunUAT)));
+
+        const FString LogDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Logs"));
+        IFileManager::Get().MakeDirectory(*LogDir, true);
+        const FString PackageLogPath = LogDir / FString::Printf(TEXT("MCP_Package_%s.log"), *FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")));
+
+        FString UATArgs = FString::Printf(
+            TEXT("BuildCookRun -project=\"%s\" -noP4 -platform=%s -clientconfig=%s -serverconfig=%s ")
+            TEXT("-build -cook -stage -pak -package -archive -archivedirectory=\"%s\" ")
+            TEXT("-nocompileeditor -skipbuildeditor -utf8output -unattended"),
+            *ProjectPath, *UATPlatform, *Config, *Config, *OutputDir);
+        if (GetBool(Params, TEXT("clean"), false)) UATArgs += TEXT(" -clean");
+
+#if PLATFORM_WINDOWS
+        const FString Exe  = TEXT("cmd.exe");
+        const FString Args = FString::Printf(TEXT("/s /c \"\"%s\" %s > \"%s\" 2>&1\""), *RunUAT, *UATArgs, *PackageLogPath);
+#else
+        const FString Exe  = TEXT("/bin/sh");
+        const FString Args = FString::Printf(TEXT("-c '\"%s\" %s > \"%s\" 2>&1'"), *RunUAT, *UATArgs, *PackageLogPath);
+#endif
+
+        uint32 Pid = 0;
+        FProcHandle Handle = FPlatformProcess::CreateProc(*Exe, *Args, /*bLaunchDetached=*/false,
+            /*bLaunchHidden=*/true, /*bLaunchReallyHidden=*/true, &Pid, 0, nullptr, nullptr);
+        if (!Handle.IsValid())
+            throw std::runtime_error("Failed to start RunUAT BuildCookRun process");
+
+        if (Job.Handle.IsValid()) FPlatformProcess::CloseProc(Job.Handle);
+        Job.Handle    = Handle;
+        Job.Pid       = Pid;
+        Job.PackageLogPath   = PackageLogPath;
+        Job.OutputDir = OutputDir;
+        Job.Platform  = UATPlatform;
+        Job.Config    = Config;
+        Job.StartTime = FDateTime::Now();
+        Job.ReturnCode = -1;
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetBoolField  (TEXT("started"),    true);
+        Data->SetNumberField(TEXT("pid"),        (double)Pid);
+        Data->SetStringField(TEXT("platform"),   UATPlatform);
+        Data->SetStringField(TEXT("config"),     Config);
+        Data->SetStringField(TEXT("output_dir"), OutputDir);
+        Data->SetStringField(TEXT("log_path"),   PackageLogPath);
+        Data->SetStringField(TEXT("command"),    RunUAT + TEXT(" ") + UATArgs);
+        Data->SetStringField(TEXT("next"),       TEXT("Packaging runs in the background (minutes). Poll get_build_status for progress and the exit code."));
+        return SuccessWithData(Data);
     }));
 
     // get_build_status
@@ -120,6 +225,45 @@ void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 ? World->GetCurrentLevel()->GetPathName() : TEXT("None"));
             Data->SetBoolField  (TEXT("world_is_dirty"), World->GetCurrentLevel()
                 ? World->GetCurrentLevel()->GetOutermost()->IsDirty() : false);
+        }
+
+        // Package job (package_project)
+        FMCPPackageJob& Job = FMCPPackageJob::Get();
+        if (Job.Handle.IsValid() || !Job.PackageLogPath.IsEmpty())
+        {
+            TSharedPtr<FJsonObject> Pkg = MakeShared<FJsonObject>();
+            const bool bRunning = Job.Handle.IsValid() && FPlatformProcess::IsProcRunning(Job.Handle);
+            if (!bRunning && Job.Handle.IsValid())
+            {
+                int32 Code = -1;
+                if (FPlatformProcess::GetProcReturnCode(Job.Handle, &Code)) Job.ReturnCode = Code;
+                FPlatformProcess::CloseProc(Job.Handle);
+                Job.Handle = FProcHandle();
+            }
+            Pkg->SetBoolField  (TEXT("running"),    bRunning);
+            Pkg->SetNumberField(TEXT("pid"),        (double)Job.Pid);
+            Pkg->SetStringField(TEXT("platform"),   Job.Platform);
+            Pkg->SetStringField(TEXT("config"),     Job.Config);
+            Pkg->SetStringField(TEXT("output_dir"), Job.OutputDir);
+            Pkg->SetStringField(TEXT("log_path"),   Job.PackageLogPath);
+            Pkg->SetNumberField(TEXT("elapsed_seconds"), (FDateTime::Now() - Job.StartTime).GetTotalSeconds());
+            if (!bRunning)
+            {
+                Pkg->SetNumberField(TEXT("exit_code"), (double)Job.ReturnCode);
+                Pkg->SetBoolField  (TEXT("succeeded"), Job.ReturnCode == 0);
+            }
+            // Tail of the log
+            FString LogText;
+            if (FFileHelper::LoadFileToString(LogText, *Job.PackageLogPath, FFileHelper::EHashOptions::None, FILEREAD_AllowWrite))
+            {
+                TArray<FString> Lines;
+                LogText.ParseIntoArrayLines(Lines);
+                TArray<TSharedPtr<FJsonValue>> Tail;
+                for (int32 i = FMath::Max(0, Lines.Num() - 15); i < Lines.Num(); ++i)
+                    Tail.Add(MakeShared<FJsonValueString>(Lines[i]));
+                Pkg->SetArrayField(TEXT("log_tail"), Tail);
+            }
+            Data->SetObjectField(TEXT("package_job"), Pkg);
         }
 
         return SuccessWithData(Data);
