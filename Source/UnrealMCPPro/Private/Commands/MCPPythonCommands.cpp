@@ -7,6 +7,7 @@
 #include "HAL/FileManager.h"
 #include "Modules/ModuleManager.h"
 #include "Engine/World.h"
+#include "MCPPythonBridge.h"
 
 // IPythonScriptPlugin interface for executing Python code
 // Loaded dynamically to avoid hard compile dependency
@@ -41,20 +42,18 @@ void FMCPPythonCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     {
         const FString Script = GetStr(Params, TEXT("script"), TEXT(""));
         if (Script.IsEmpty()) throw std::runtime_error("script is required");
+        MCPPythonBridge::RequireAvailable(TEXT("execute_python"));
 
-        if (!MCPPythonHelper::GetPythonModule())
-            throw std::runtime_error("PythonScriptPlugin is not loaded. Enable it in Plugins settings.");
-
-        UWorld* World = GetEditorWorld();
-
-        // Use GEditor->Exec for Python execution via the py command
-        const FString PythonCmd = FString::Printf(TEXT("py %s"), *Script);
-        bool bOk = GEditor->Exec(World, *PythonCmd);
+        FString Output, Errors;
+        const bool bOk = MCPPythonBridge::ExecCode(Script, Output, Errors);
+        if (!bOk)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Python error:\n%s%s"),
+                *Errors.Left(4000), Output.IsEmpty() ? TEXT("") : *(TEXT("\nOutput:\n") + Output.Left(2000)))));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetBoolField  (TEXT("executed"),    bOk);
-        Data->SetStringField(TEXT("script"),      Script);
-        Data->SetStringField(TEXT("note"),        TEXT("Output appears in the Unreal Output Log. Use get_output_log to see Python print() output."));
+        Data->SetBoolField  (TEXT("executed"), true);
+        Data->SetStringField(TEXT("output"),   Output.Left(20000));
+        if (!Errors.IsEmpty()) Data->SetStringField(TEXT("warnings"), Errors.Left(4000));
         return SuccessWithData(Data);
     }));
 

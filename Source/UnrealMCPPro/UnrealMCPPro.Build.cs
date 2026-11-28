@@ -49,13 +49,17 @@ public class UnrealMCPPro : ModuleRules
             "Projects",
             "EnhancedInput",
             "GameplayTags",
-            "AudioEditor"
+            "AudioEditor",
+            // 1.1.0: real implementations for previously guidance-only tools
+            "PythonScriptPlugin",   // editor Python bridge (retarget_skeleton, execute_python output)
+            "BehaviorTreeEditor",   // add_bt_node edits the BT graph
+            "AIGraph",
+            "MovieSceneTracks",     // Sequencer tracks / keys
+            "PCG",                  // add_pcg_node / set_pcg_settings
+            "NiagaraEditor",        // create/add Niagara systems and emitters
+            "DataLayerEditor",      // set_actor_data_layer
+            "ImageWrapper"          // import_heightmap (PNG)
         });
 
-        // Soft dependencies for optional modules
-        PrivateIncludePathModuleNames.AddRange(new string[]
-        {
-            "PCG"
-        });
     }
 }
