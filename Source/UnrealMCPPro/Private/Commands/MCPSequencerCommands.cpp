@@ -138,6 +138,9 @@ void FMCPSequencerCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString AssetPath = GetStr(Params, TEXT("asset_path"), TEXT("/Game/Sequences"));
 
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
+        const bool bHasLength = HasParam(Params, TEXT("length_frames"));
+        const double Length   = GetFloat(Params, TEXT("length_frames"));
+        if (bHasLength && Length < 1) throw std::runtime_error("length must be at least 1 frame");
 
         IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
 
@@ -163,7 +166,26 @@ void FMCPSequencerCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("asset_path"), NewAsset->GetPathName());
         if (Sequence && Sequence->GetMovieScene())
         {
-            FFrameRate TickRes = Sequence->GetMovieScene()->GetTickResolution();
+            UMovieScene* MS = Sequence->GetMovieScene();
+            FFrameRate TickRes = MS->GetTickResolution();
+            if (bHasLength)
+            {
+                const TRange<FFrameNumber> Default = MS->GetPlaybackRange();
+                const FFrameNumber Start = Default.HasLowerBound() ? Default.GetLowerBoundValue() : FFrameNumber(0);
+                const FFrameNumber End   = Start + MCPSequencerHelpers::DisplayToTick(MS, FMath::RoundToDouble(Length));
+                MS->SetPlaybackRange(TRange<FFrameNumber>(Start, End));
+                const double StartSec = TickRes.AsSeconds(FFrameTime(Start)), EndSec = TickRes.AsSeconds(FFrameTime(End));
+                MS->SetWorkingRange(StartSec, EndSec);
+                MS->SetViewRange(StartSec, EndSec);
+                Sequence->MarkPackageDirty();
+            }
+            const TRange<FFrameNumber> Now = MS->GetPlaybackRange();
+            if (Now.HasLowerBound() && Now.HasUpperBound())
+            {
+                Data->SetNumberField(TEXT("start_frame"), MCPSequencerHelpers::TickToDisplay(MS, Now.GetLowerBoundValue()));
+                Data->SetNumberField(TEXT("end_frame"),   MCPSequencerHelpers::TickToDisplay(MS, Now.GetUpperBoundValue()));
+            }
+            Data->SetNumberField(TEXT("display_rate"), MS->GetDisplayRate().AsDecimal());
             Data->SetNumberField(TEXT("tick_resolution_numerator"),   (double)TickRes.Numerator);
             Data->SetNumberField(TEXT("tick_resolution_denominator"), (double)TickRes.Denominator);
         }
