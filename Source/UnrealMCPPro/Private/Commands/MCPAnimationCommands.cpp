@@ -318,9 +318,14 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         UBlendSpace* BlendSpace = CastChecked<UBlendSpace>(NewAsset);
 
-        // BlendParameters is protected in UE 5.7 — skip direct axis label assignment.
-        // Axis names can be set later via the BlendSpace editor or PostEditChangeProperty.
-
+        // BlendParameters is protected, so it is reached through its property
+        const FString AxisNames[2] = { AxisX, AxisY };
+        const FStructProperty* AxisProp = CastField<FStructProperty>(UBlendSpace::StaticClass()->FindPropertyByName(TEXT("BlendParameters")));
+        if (!AxisProp || AxisProp->Struct != FBlendParameter::StaticStruct() || AxisProp->ArrayDim < 2)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s was created, but this engine version does not let the axes be named"), *BlendSpace->GetPathName())));
+        for (int32 Axis = 0; Axis < 2; ++Axis)
+            AxisProp->ContainerPtrToValuePtr<FBlendParameter>(BlendSpace, Axis)->DisplayName = AxisNames[Axis];
+        BlendSpace->PostEditChange();
         BlendSpace->MarkPackageDirty();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
@@ -328,8 +333,8 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("package_name"), BlendSpace->GetOutermost()->GetName());
         Data->SetStringField(TEXT("asset_path"),   BlendSpace->GetPathName());
         Data->SetStringField(TEXT("skeleton"),     Skeleton->GetPathName());
-        Data->SetStringField(TEXT("axis_x"),       AxisX);
-        Data->SetStringField(TEXT("axis_y"),       AxisY);
+        Data->SetStringField(TEXT("axis_x"),       BlendSpace->GetBlendParameter(0).DisplayName);
+        Data->SetStringField(TEXT("axis_y"),       BlendSpace->GetBlendParameter(1).DisplayName);
         return SuccessWithData(Data);
     }));
 
