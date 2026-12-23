@@ -6,6 +6,7 @@
 
 class UFactory;
 class AVolume;
+class AActor;
 
 /** Reflection helpers shared by commands that set arbitrary properties from JSON. */
 namespace MCPPropertyUtils
@@ -53,6 +54,15 @@ namespace MCPPropertyUtils
 
     /** Give a volume its box. SpawnActor() alone leaves a volume without any shape, and it then does nothing. */
     void BuildBox(AVolume* Volume, const FVector& HalfExtent);
+
+    /**
+     * What the editor does after placing an actor and SpawnActor() does not: a plain Actor gets a root
+     * component (without one it has no position), a volume gets its box (200 units, or 2 x HalfExtent).
+     */
+    void FinishSpawn(AActor* Actor, const FTransform& Transform, const FVector& HalfExtent = FVector(100.0));
+
+    /** Throws if the actor has no root component: every move of it would be lost. */
+    void RequirePlace(const AActor* Actor);
 
     /**
      * A class by class path, Blueprint path or short name (with or without the A/U prefix; a Blueprint's

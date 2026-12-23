@@ -7,6 +7,7 @@
 #include "Builders/CubeBuilder.h"
 #include "Engine/Blueprint.h"
 #include "GameFramework/Volume.h"
+#include "Components/SceneComponent.h"
 #include "Factories/Factory.h"
 #include "JsonObjectConverter.h"
 #include "Misc/PackageName.h"
@@ -325,6 +326,29 @@ namespace MCPPropertyUtils
         Builder->Y = HalfExtent.Y * 2;
         Builder->Z = HalfExtent.Z * 2;
         UActorFactory::CreateBrushForVolumeActor(Volume, Builder);
+    }
+
+    void FinishSpawn(AActor* Actor, const FTransform& Transform, const FVector& HalfExtent)
+    {
+        if (!Actor->GetRootComponent() && Actor->GetClass() == AActor::StaticClass())
+        {
+            USceneComponent* Root = NewObject<USceneComponent>(Actor, USceneComponent::GetDefaultSceneRootVariableName(), RF_Transactional);
+            Root->Mobility = EComponentMobility::Movable;
+            Root->bVisualizeComponent = true;
+            Root->SetWorldTransform(Transform);
+            Actor->SetRootComponent(Root);
+            Actor->AddInstanceComponent(Root);
+            Root->RegisterComponent();
+        }
+        if (AVolume* Volume = Cast<AVolume>(Actor)) BuildBox(Volume, HalfExtent);
+    }
+
+    void RequirePlace(const AActor* Actor)
+    {
+        if (!Actor->GetRootComponent())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("'%s' (%s) has no root component, so it has no position. Give it one with add_component (SceneComponent)"),
+                *Actor->GetActorLabel(), *Actor->GetClass()->GetName())));
     }
 
     UClass* RequireClass(const FString& InName, UClass* Base)

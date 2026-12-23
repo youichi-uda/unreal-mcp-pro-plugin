@@ -91,13 +91,18 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UActorComponent* NewComp = NewObject<UActorComponent>(Actor, CompClass, FinalName, RF_Transactional);
         if (!NewComp) throw std::runtime_error("NewObject returned null for component");
 
+        // The first scene component of an actor without a place becomes its root
+        USceneComponent* const OldRoot = Actor->GetRootComponent();
+        if (USceneComponent* SC = OldRoot ? nullptr : Cast<USceneComponent>(NewComp)) Actor->SetRootComponent(SC);
+
         Actor->AddInstanceComponent(NewComp);
         NewComp->OnComponentCreated();
         NewComp->RegisterComponent();
 
-        if (USceneComponent* SC = Cast<USceneComponent>(NewComp))
+        USceneComponent* SC = Cast<USceneComponent>(NewComp);
+        if (SC && OldRoot)
         {
-            SC->AttachToComponent(Actor->GetRootComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+            SC->AttachToComponent(OldRoot, FAttachmentTransformRules::KeepRelativeTransform);
         }
 
         Actor->RerunConstructionScripts();

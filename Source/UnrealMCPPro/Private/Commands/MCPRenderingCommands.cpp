@@ -1,5 +1,6 @@
 #include "Commands/MCPRenderingCommands.h"
 #include "MCPCommandRouter.h"
+#include "MCPPropertyUtils.h"
 #include "Editor.h"
 #include "Engine/World.h"
 #include "Engine/PostProcessVolume.h"
@@ -92,6 +93,9 @@ void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             GetFloat(Params, TEXT("z"), 0.f));
         const bool    bInfiniteExtent = GetBool  (Params, TEXT("unbound"),     true);
         const float   BlendWeight     = GetFloat  (Params, TEXT("blend_weight"), 1.f);
+        const FVector Extent(GetFloat(Params, TEXT("extent_x"), 100.f), GetFloat(Params, TEXT("extent_y"), 100.f), GetFloat(Params, TEXT("extent_z"), 100.f));
+        if (Extent.X <= 0 || Extent.Y <= 0 || Extent.Z <= 0)
+            throw std::runtime_error("The extent must be greater than 0 on every axis");
         const float   BlendRadius     = GetFloat  (Params, TEXT("blend_radius"), 0.f);
         const FString Label           = GetStr    (Params, TEXT("label"),       TEXT("PostProcessVolume"));
 
@@ -102,6 +106,7 @@ void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         APostProcessVolume* PPV = World->SpawnActor<APostProcessVolume>(Loc, FRotator::ZeroRotator, SpawnParams);
         if (!PPV) throw std::runtime_error("Failed to spawn PostProcessVolume");
 
+        MCPPropertyUtils::FinishSpawn(PPV, FTransform(Loc), Extent);
         PPV->bUnbound    = bInfiniteExtent;
         PPV->BlendWeight = BlendWeight;
         PPV->BlendRadius = BlendRadius;
@@ -112,6 +117,7 @@ void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("actor_label"), PPV->GetActorLabel());
         Data->SetStringField(TEXT("actor_path"),  PPV->GetPathName());
         Data->SetBoolField  (TEXT("unbound"),     bInfiniteExtent);
+        Data->SetStringField(TEXT("size"),        PPV->GetComponentsBoundingBox(true).GetSize().ToCompactString());
         Data->SetNumberField(TEXT("blend_weight"), BlendWeight);
         return SuccessWithData(Data);
     }));

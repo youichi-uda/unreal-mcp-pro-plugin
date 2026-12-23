@@ -15,6 +15,8 @@
 #include "ActorFactories/ActorFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Kismet2/ComponentEditorUtils.h"
+#include "GameFramework/Volume.h"
+#include "MCPPropertyUtils.h"
 #include "Engine/Blueprint.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -127,6 +129,7 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         AActor* NewActor = World->SpawnActor<AActor>(SpawnClass, Loc, Rot, SpawnParams);
         if (!NewActor) throw std::runtime_error("SpawnActor returned null");
 
+        MCPPropertyUtils::FinishSpawn(NewActor, FTransform(Rot, Loc));
         NewActor->SetActorScale3D(Scale);
         if (!Label.IsEmpty())
         {
@@ -166,6 +169,10 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("actor_label"), NewActor->GetActorLabel());
         Data->SetStringField(TEXT("actor_path"),  NewActor->GetPathName());
         Data->SetStringField(TEXT("class"),       NewActor->GetClass()->GetName());
+        if (!NewActor->GetRootComponent())
+            Data->SetStringField(TEXT("note"), TEXT("This class has no root component, so the actor has no position"));
+        if (NewActor->IsA<AVolume>())
+            Data->SetStringField(TEXT("size"), NewActor->GetComponentsBoundingBox(true).GetSize().ToCompactString());
         const FString MaterialPath = GetStr(Params, TEXT("material"));
         if (!MaterialPath.IsEmpty())
         {
@@ -388,6 +395,8 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         ThrowIfPIE();
         AActor* Actor = RequireActor(GetStr(Params, TEXT("label")));
 
+        MCPPropertyUtils::RequirePlace(Actor);
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "MoveActor", "MCP Move Actor"));
         Actor->Modify();
 
@@ -399,9 +408,10 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Actor->SetActorLocation(NewLoc, /*bSweep=*/false, nullptr, ETeleportType::TeleportPhysics);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetNumberField(TEXT("x"), NewLoc.X);
-        Data->SetNumberField(TEXT("y"), NewLoc.Y);
-        Data->SetNumberField(TEXT("z"), NewLoc.Z);
+        const FVector Now = Actor->GetActorLocation();
+        Data->SetNumberField(TEXT("x"), Now.X);
+        Data->SetNumberField(TEXT("y"), Now.Y);
+        Data->SetNumberField(TEXT("z"), Now.Z);
         return SuccessWithData(Data);
     }));
 

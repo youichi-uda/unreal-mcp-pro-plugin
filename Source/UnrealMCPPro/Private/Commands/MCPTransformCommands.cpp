@@ -5,6 +5,7 @@
 #include "Components/SceneComponent.h"
 #include "ScopedTransaction.h"
 #include "CollisionQueryParams.h"
+#include "MCPPropertyUtils.h"
 
 void FMCPTransformCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -69,6 +70,7 @@ void FMCPTransformCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             GetFloat(Params, TEXT("scale_y"), CurrentScale.Y),
             GetFloat(Params, TEXT("scale_z"), CurrentScale.Z));
 
+        MCPPropertyUtils::RequirePlace(Actor);
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetTransform", "MCP Set Transform"));
         Actor->Modify();
 
@@ -76,7 +78,12 @@ void FMCPTransformCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Actor->SetActorRotation(NewRot, ETeleportType::TeleportPhysics);
         Actor->SetActorScale3D(NewScale);
 
-        return Success();
+        const FTransform Now = Actor->GetActorTransform();
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("location"), Now.GetLocation().ToCompactString());
+        Data->SetStringField(TEXT("rotation"), Now.Rotator().ToCompactString());
+        Data->SetStringField(TEXT("scale"),    Now.GetScale3D().ToCompactString());
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
@@ -169,28 +176,53 @@ void FMCPTransformCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         AActor* Actor = RequireActor(GetStr(Params, TEXT("label")));
         UWorld* World = Actor->GetWorld();
 
-        const FVector Start = Actor->GetActorLocation();
+        MCPPropertyUtils::RequirePlace(Actor);
+
+        // The lowest point has to touch the ground, not the pivot, which is the center of most shapes
+        FVector Center, Extent;
+        Actor->GetActorBounds(/*bOnlyCollidingComponents=*/true, Center, Extent);
+        if (Extent.IsNearlyZero()) Actor->GetActorBounds(false, Center, Extent);
+        if (Extent.IsNearlyZero()) Center = Actor->GetActorLocation();
+        const FVector OldLoc = Actor->GetActorLocation();
+        const double PivotAboveBottom = OldLoc.Z - (Center.Z - Extent.Z);
+
+        // From the top, so that an actor that is already sunk into the floor finds this floor
+        const FVector Start(Center.X, Center.Y, Center.Z + Extent.Z);
         const FVector End   = Start - FVector(0.f, 0.f, 100000.f);
 
         FHitResult Hit;
         FCollisionQueryParams QueryParams;
         QueryParams.AddIgnoredActor(Actor);
+        TArray<AActor*> Children;
+        Actor->GetAttachedActors(Children, true, true);
+        QueryParams.AddIgnoredActors(Children);
 
-        const bool bHit = World->LineTraceSingleByChannel(
-            Hit, Start, End, ECC_WorldStatic, QueryParams);
+        bool bHit = false;
+        for (int32 Try = 0; Try < 32; ++Try)
+        {
+            bHit = World->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, QueryParams);
+            // The line starts inside something: that is around the actor, not under it
+            if (!bHit || !Hit.bStartPenetrating || !Hit.GetComponent()) break;
+            QueryParams.AddIgnoredComponent(Hit.GetComponent());
+            bHit = false;
+        }
 
         if (!bHit) throw std::runtime_error("snap_to_ground: no surface found below actor");
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SnapToGround", "MCP Snap To Ground"));
         Actor->Modify();
 
-        FVector NewLoc = Hit.Location;
+        const FVector NewLoc(OldLoc.X, OldLoc.Y, Hit.ImpactPoint.Z + PivotAboveBottom);
         Actor->SetActorLocation(NewLoc, false, nullptr, ETeleportType::TeleportPhysics);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetNumberField(TEXT("x"), NewLoc.X);
-        Data->SetNumberField(TEXT("y"), NewLoc.Y);
-        Data->SetNumberField(TEXT("z"), NewLoc.Z);
+        const FVector Now = Actor->GetActorLocation();
+        Data->SetNumberField(TEXT("x"), Now.X);
+        Data->SetNumberField(TEXT("y"), Now.Y);
+        Data->SetNumberField(TEXT("z"), Now.Z);
+        Data->SetNumberField(TEXT("ground_z"), Hit.ImpactPoint.Z);
+        Data->SetNumberField(TEXT("offset_from_pivot"), PivotAboveBottom);
+        if (Hit.GetActor()) Data->SetStringField(TEXT("ground"), Hit.GetActor()->GetActorLabel());
         return SuccessWithData(Data);
     }));
 }

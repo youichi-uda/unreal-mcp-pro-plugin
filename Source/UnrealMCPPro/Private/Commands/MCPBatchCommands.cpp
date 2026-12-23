@@ -128,6 +128,7 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 continue;
             }
 
+            MCPPropertyUtils::FinishSpawn(NewActor, FTransform(Rot, Loc));
             if (!Label.IsEmpty())
                 NewActor->SetActorLabel(Label);
             NewActor->MarkPackageDirty();
@@ -273,6 +274,12 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (!Actor)
             {
                 Errors.Add(FString::Printf(TEXT("Actor not found: %s"), *Label));
+                continue;
+            }
+
+            if (!Actor->GetRootComponent())
+            {
+                Errors.Add(FString::Printf(TEXT("'%s' has no root component, so it has no position"), *Label));
                 continue;
             }
 
