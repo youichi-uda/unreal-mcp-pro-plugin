@@ -198,7 +198,7 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         AActor* Actor = RequireActor(GetStr(Params, TEXT("label")));
         const FString CompName  = GetStr(Params, TEXT("component_name"),  TEXT(""));
         const FString PropName  = GetStr(Params, TEXT("property_name"),   TEXT(""));
-        const FString PropValue = GetStr(Params, TEXT("property_value"),  TEXT(""));
+        const TSharedPtr<FJsonValue> PropValue = Params->TryGetField(TEXT("property_value"));
 
         if (CompName.IsEmpty())  throw std::runtime_error("component_name is required");
         if (PropName.IsEmpty())  throw std::runtime_error("property_name is required");
@@ -213,18 +213,29 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         if (!Target) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Component not found: %s"), *CompName)));
 
-        FProperty* Prop = Target->GetClass()->FindPropertyByName(FName(*PropName));
+        FProperty* Prop = MCPPropertyUtils::FindPropertyLoose(Target->GetClass(), PropName);
         if (!Prop) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Property not found: %s"), *PropName)));
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetComponentProperty", "MCP Set Component Property"));
-        Target->Modify();
+        FString Error;
+        if (!MCPPropertyUtils::SetPropertyFromJson(Target, PropName, PropValue, Error))
+            throw std::runtime_error(TCHAR_TO_UTF8(*Error));
+        Actor->MarkPackageDirty();
 
-        void* ValAddr = Prop->ContainerPtrToValuePtr<void>(Target);
-        Prop->ImportText_Direct(*PropValue, ValAddr, Target, PPF_None);
+        // The change can rebuild the components of a Blueprint actor: read from the one that is there now
+        Target = nullptr;
+        Actor->GetComponents(Components);
+        for (UActorComponent* C : Components)
+            if (C && C->GetName() == CompName) { Target = C; break; }
 
-        Target->MarkRenderStateDirty();
-
-        return Success();
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("property"), Prop->GetName());
+        if (Target)
+        {
+            Target->MarkRenderStateDirty();
+            Data->SetStringField(TEXT("value"), MCPPropertyUtils::ExportValue(Target, Prop));
+        }
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
