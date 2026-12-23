@@ -9,6 +9,7 @@
 #include "Kismet2/ComponentEditorUtils.h"
 #include "UObject/PropertyIterator.h"
 #include "UObject/UnrealType.h"
+#include "MCPPropertyUtils.h"
 
 void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -79,12 +80,12 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         if (!CompClass) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Component class not found: %s"), *ClassName)));
 
+        if (CompClass->HasAnyClassFlags(CLASS_Abstract))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s is abstract and cannot be added; use one of its child classes"), *CompClass->GetName())));
+        const FName FinalName = MCPPropertyUtils::FreeObjectName(Actor, CompClass, CompName);
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddComponent", "MCP Add Component"));
         Actor->Modify();
-
-        FName FinalName = CompName.IsEmpty()
-            ? MakeUniqueObjectName(Actor, CompClass, FName(*ClassName))
-            : FName(*CompName);
 
         UActorComponent* NewComp = NewObject<UActorComponent>(Actor, CompClass, FinalName, RF_Transactional);
         if (!NewComp) throw std::runtime_error("NewObject returned null for component");
@@ -103,6 +104,8 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("component_name"),  NewComp->GetName());
         Data->SetStringField(TEXT("component_class"), NewComp->GetClass()->GetName());
+        if (!CompName.IsEmpty() && NewComp->GetFName() != FName(*CompName))
+            Data->SetStringField(TEXT("note"), FString::Printf(TEXT("'%s' was just removed and its name is not free yet"), *CompName));
         return SuccessWithData(Data);
     }));
 

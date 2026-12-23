@@ -43,6 +43,13 @@ namespace MCPPropertyUtils
      */
     UObject* CreateAsset(UClass* AssetClass, const FString& Name, const FString& FolderPath, UFactory* Factory = nullptr);
 
+    /**
+     * The name for NewObject(). NewObject() with a name that is in use rebuilds the old object in place,
+     * and ends the editor if the class differs. Throws if a living object has the name; takes another
+     * name if the old object was deleted and only waits for garbage collection, or if Wanted is empty.
+     */
+    FName FreeObjectName(UObject* Outer, UClass* Class, const FString& Wanted);
+
     /** Find an asset of AssetClass by short name in the asset registry (prefers RootHint, e.g. "/Niagara/"). */
     UObject* FindAssetByName(UClass* AssetClass, const FString& Name, const FString& RootHint = FString());
 }

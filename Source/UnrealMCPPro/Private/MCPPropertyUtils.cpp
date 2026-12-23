@@ -176,6 +176,18 @@ namespace MCPPropertyUtils
         return NewAsset;
     }
 
+    FName FreeObjectName(UObject* Outer, UClass* Class, const FString& Wanted)
+    {
+        if (Wanted.IsEmpty()) return MakeUniqueObjectName(Outer, Class, Class->GetFName());
+        const FName Name(*Wanted);
+        UObject* Old = StaticFindObjectFast(nullptr, Outer, Name);
+        if (!Old) return Name;
+        if (IsValid(Old))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' already exists in %s (%s). Use another name"),
+                *Wanted, *Outer->GetName(), *Old->GetClass()->GetName())));
+        return MakeUniqueObjectName(Outer, Class, Name);
+    }
+
     UObject* FindAssetByName(UClass* AssetClass, const FString& Name, const FString& RootHint)
     {
         if (!AssetClass) return nullptr;
