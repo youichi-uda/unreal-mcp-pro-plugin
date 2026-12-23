@@ -134,6 +134,37 @@ def _ik_rig_for(mesh, folder):
 # retarget_skeleton
 # ---------------------------------------------------------------------------
 
+def _set_up_retargeter(rtg, src_rig, tgt_rig, src_mesh, tgt_mesh):
+    """Set up a new IK Retargeter: rigs first, then the ops, then the chain mapping."""
+    side = unreal.RetargetSourceOrTarget
+    rc = unreal.IKRetargeterController.get_controller(rtg)
+    rc.set_ik_rig(side.SOURCE, src_rig)
+    rc.set_ik_rig(side.TARGET, tgt_rig)
+    if hasattr(rc, "add_default_ops"):  # 5.6+ op-stack retargeter
+        rc.add_default_ops()
+        # set_ik_rig does not hand the target rig to the ops, and an op without it has no chains to map
+        if hasattr(rc, "assign_ik_rig_to_all_ops"):
+            rc.assign_ik_rig_to_all_ops(side.SOURCE, src_rig)
+            rc.assign_ik_rig_to_all_ops(side.TARGET, tgt_rig)
+    if hasattr(rc, "set_preview_mesh"):
+        rc.set_preview_mesh(side.SOURCE, src_mesh)
+        rc.set_preview_mesh(side.TARGET, tgt_mesh)
+    rc.auto_map_chains(unreal.AutoMapChainType.FUZZY, True)
+    if hasattr(rc, "auto_align_all_bones"):
+        rc.auto_align_all_bones(side.TARGET)
+    unreal.EditorAssetLibrary.save_loaded_asset(rtg)
+
+
+def _count_mapped_chains(rtg):
+    """(mapped, all) chains of the target rig."""
+    rc = unreal.IKRetargeterController.get_controller(rtg)
+    rig = rc.get_ik_rig(unreal.RetargetSourceOrTarget.TARGET)
+    if rig is None:
+        raise ToolError("%s has no target IK Rig. Set it, or delete the asset and call this again" % rtg.get_path_name())
+    names = [c.get_editor_property("chain_name") for c in unreal.IKRigController.get_controller(rig).get_retarget_chains()]
+    return sum(1 for n in names if str(rc.get_source_chain(n)) not in ("", "None")), len(names)
+
+
 @tool
 def retarget_skeleton(params):
     """Build (or reuse) IK Rigs + an IK Retargeter between two skeletal meshes and
@@ -166,28 +197,13 @@ def retarget_skeleton(params):
         rtg, c3 = _create_or_load(rtg_name, folder, unreal.IKRetargeter, unreal.IKRetargetFactory())
         if c3:
             created.append(rtg.get_path_name())
-        rc = unreal.IKRetargeterController.get_controller(rtg)
-        if hasattr(rc, "add_default_ops"):  # 5.6+ op-stack retargeter
-            try:
-                rc.add_default_ops()
-            except Exception:
-                pass
-        rc.set_ik_rig(unreal.RetargetSourceOrTarget.SOURCE, src_rig)
-        rc.set_ik_rig(unreal.RetargetSourceOrTarget.TARGET, tgt_rig)
-        if hasattr(rc, "set_preview_mesh"):
-            try:
-                rc.set_preview_mesh(unreal.RetargetSourceOrTarget.SOURCE, src_mesh)
-                rc.set_preview_mesh(unreal.RetargetSourceOrTarget.TARGET, tgt_mesh)
-            except Exception:
-                pass
-        if hasattr(rc, "auto_map_chains"):
-            rc.auto_map_chains(unreal.AutoMapChainType.FUZZY, True)
-        if hasattr(rc, "auto_align_all_bones"):
-            try:
-                rc.auto_align_all_bones(unreal.RetargetSourceOrTarget.TARGET)
-            except Exception:
-                pass
-        unreal.EditorAssetLibrary.save_loaded_asset(rtg)
+            _set_up_retargeter(rtg, src_rig, tgt_rig, src_mesh, tgt_mesh)
+        # An existing retargeter is used as it is: its mapping and pose may have been corrected by hand
+
+    mapped, chains = _count_mapped_chains(rtg)
+    if not mapped:
+        raise ToolError("%s maps none of the %d target chains, so animations would not move the target. "
+                        "Open it and map the chains, or delete it and call this again" % (rtg.get_path_name(), chains))
 
     retargeted = []
     animations = params.get("animations") or []
@@ -213,6 +229,9 @@ def retarget_skeleton(params):
         "source_mesh": src_mesh.get_path_name(),
         "target_mesh": tgt_mesh.get_path_name(),
         "retargeter": rtg.get_path_name(),
+        "reused_retargeter": rtg.get_path_name() not in created,
+        "mapped_chains": mapped,
+        "target_chains": chains,
         "created_assets": created,
         "retargeted_assets": retargeted,
     }
