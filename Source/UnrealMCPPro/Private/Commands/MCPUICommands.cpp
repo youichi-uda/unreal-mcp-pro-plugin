@@ -17,6 +17,8 @@
 #include "WidgetBlueprint.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "UObject/FieldPath.h"
+#include "Components/PanelWidget.h"
+#include "MCPPropertyUtils.h"
 
 void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -85,23 +87,42 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
             WidgetClass = FindObject<UClass>(nullptr, *WidgetType);
             if (!WidgetClass)
                 throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Unknown widget type: %s"), *WidgetType)));
+            if (!WidgetClass->IsChildOf(UWidget::StaticClass()) || WidgetClass->HasAnyClassFlags(CLASS_Abstract))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s is not a widget that can be placed"), *WidgetClass->GetName())));
         }
+
+        // Where it goes: into the root. A first widget that is no panel gets a CanvasPanel around it, or the next
+        // one would have no place to go.
+        UPanelWidget* Panel = Cast<UPanelWidget>(Tree->RootWidget);
+        if (Tree->RootWidget && !Panel)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The root '%s' (%s) cannot hold other widgets. Nothing was added"),
+                *Tree->RootWidget->GetName(), *Tree->RootWidget->GetClass()->GetName())));
+        if (Panel && !Panel->CanAddMoreChildren())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The root '%s' (%s) holds only one widget and has one. Nothing was added"),
+                *Panel->GetName(), *Panel->GetClass()->GetName())));
+        const FName NewName = MCPPropertyUtils::FreeObjectName(Tree, WidgetClass, WidgetName);
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddWidgetChild", "MCP Add Widget Child"));
         WB->Modify();
+        Tree->SetFlags(RF_Transactional);
+        Tree->Modify();
 
-        FName NewName = WidgetName.IsEmpty() ? FName(*WidgetType) : FName(*WidgetName);
+        if (!Panel && !WidgetClass->IsChildOf(UPanelWidget::StaticClass()))
+        {
+            Panel = Tree->ConstructWidget<UPanelWidget>(UCanvasPanel::StaticClass(), MCPPropertyUtils::FreeObjectName(Tree, UCanvasPanel::StaticClass(), FString()));
+            Tree->RootWidget = Panel;
+        }
         UWidget* NewWidget = Tree->ConstructWidget<UWidget>(WidgetClass, NewName);
         if (!NewWidget)
             throw std::runtime_error("Failed to construct widget");
 
-        // Attach to root canvas panel if root is a panel
-        UCanvasPanel* Canvas = Cast<UCanvasPanel>(Tree->RootWidget);
-        if (Canvas)
+        if (Panel)
         {
-            Canvas->AddChild(NewWidget);
+            Panel->Modify();
+            if (!Panel->AddChild(NewWidget))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' did not take the new widget"), *Panel->GetName())));
         }
-        else if (!Tree->RootWidget)
+        else
         {
             Tree->RootWidget = NewWidget;
         }
@@ -112,6 +133,7 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("widget_name"), NewWidget->GetName());
         Data->SetStringField(TEXT("widget_type"), WidgetType);
+        Data->SetStringField(TEXT("parent"), Panel ? Panel->GetName() : TEXT("(root)"));
         Data->SetStringField(TEXT("widget_path"), WidgetPath);
         return SuccessWithData(Data);
     }));
