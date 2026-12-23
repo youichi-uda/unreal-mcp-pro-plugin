@@ -13,6 +13,8 @@
 #include "Factories/DataAssetFactory.h"
 #include "Factories/CurveFactory.h"
 #include "UObject/UObjectGlobals.h"
+#include "UObject/StructOnScope.h"
+#include "UObject/UnrealType.h"
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -79,33 +81,43 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!Table->GetRowStruct())
             throw std::runtime_error("DataTable has no RowStruct defined. Set a row struct first.");
 
+        const UScriptStruct* RowStruct = Table->GetRowStruct();
+        TSharedPtr<FJsonObject> JsonObj;
+        TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RowJson.IsEmpty() ? FString(TEXT("{}")) : RowJson);
+        if (!FJsonSerializer::Deserialize(Reader, JsonObj) || !JsonObj.IsValid())
+            throw std::runtime_error("row_data is not a JSON object. Nothing was changed");
+
+        // The converter passes over fields it does not know
+        TArray<FString> Unknown, Known;
+        for (TFieldIterator<FProperty> It(RowStruct); It; ++It) Known.Add(RowStruct->GetAuthoredNameForField(*It));
+        for (const auto& Pair : JsonObj->Values)
+        {
+            const FString Key(*Pair.Key);
+            if (!Known.ContainsByPredicate([&Key](const FString& K) { return K.Equals(Key, ESearchCase::IgnoreCase); })) Unknown.Add(Key);
+        }
+        if (Unknown.Num())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no field %s. It has: %s. Nothing was changed"),
+                *RowStruct->GetName(), *FString::Join(Unknown, TEXT(", ")), *FString::Join(Known, TEXT(", ")))));
+
+        // Start from the row that is there: AddRow() deletes it, and fields that were not given would fall back to defaults
+        FStructOnScope Row(RowStruct);
+        const uint8* const* Old = Table->GetRowMap().Find(FName(*RowName));
+        const bool bUpdated = Old && *Old;
+        if (bUpdated) RowStruct->CopyScriptStruct(Row.GetStructMemory(), *Old);
+
+        FText Reason;
+        if (!FJsonObjectConverter::JsonObjectToUStruct(JsonObj.ToSharedRef(), RowStruct, Row.GetStructMemory(), 0, 0, false, &Reason))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("row_data does not fit %s: %s. Nothing was changed"), *RowStruct->GetName(), *Reason.ToString())));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddDTRow", "MCP Add Data Table Row"));
         Table->Modify();
-
-        // Allocate a new row
-        uint8* RowData = (uint8*)FMemory::Malloc(Table->GetRowStruct()->GetStructureSize());
-        Table->GetRowStruct()->InitializeStruct(RowData);
-
-        // Import JSON data into the row struct if provided
-        if (!RowJson.IsEmpty() && RowJson != TEXT("{}"))
-        {
-            TSharedPtr<FJsonObject> JsonObj;
-            TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RowJson);
-            if (FJsonSerializer::Deserialize(Reader, JsonObj) && JsonObj.IsValid())
-            {
-                FJsonObjectConverter::JsonObjectToUStruct(JsonObj.ToSharedRef(),
-                    Table->GetRowStruct(), RowData, 0, 0);
-            }
-        }
-
-        Table->AddRow(FName(*RowName), *(FTableRowBase*)RowData);
-
-        FMemory::Free(RowData);
+        Table->AddRow(FName(*RowName), *reinterpret_cast<const FTableRowBase*>(Row.GetStructMemory()));
         Table->MarkPackageDirty();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("table_path"),  TablePath);
         Data->SetStringField(TEXT("row_name"),    RowName);
+        Data->SetBoolField  (TEXT("updated_existing_row"), bUpdated);
         Data->SetNumberField(TEXT("total_rows"),  (double)Table->GetRowMap().Num());
         return SuccessWithData(Data);
     }));
