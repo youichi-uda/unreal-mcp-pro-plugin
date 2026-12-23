@@ -225,45 +225,53 @@ void FMCPMaterialEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!FoundExpr)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Expression not found: %s"), *ExprName)));
 
+        // Only what was given is written; everything else keeps its value
+        UMaterialExpressionConstant*        Const       = Cast<UMaterialExpressionConstant>(FoundExpr);
+        UMaterialExpressionConstant3Vector* Const3      = Cast<UMaterialExpressionConstant3Vector>(FoundExpr);
+        UMaterialExpressionConstant4Vector* Const4      = Cast<UMaterialExpressionConstant4Vector>(FoundExpr);
+        UMaterialExpressionScalarParameter* ScalarParam = Cast<UMaterialExpressionScalarParameter>(FoundExpr);
+        UMaterialExpressionVectorParameter* VectorParam = Cast<UMaterialExpressionVectorParameter>(FoundExpr);
+        float*        Number = Const ? &Const->R : ScalarParam ? &ScalarParam->DefaultValue : nullptr;
+        FLinearColor* Color  = Const3 ? &Const3->Constant : Const4 ? &Const4->Constant : VectorParam ? &VectorParam->DefaultValue : nullptr;
+        FName*        Name   = ScalarParam ? &ScalarParam->ParameterName : VectorParam ? &VectorParam->ParameterName : nullptr;
+        if (!Number && !Color)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("set_expression_value does not know %s. Supported: Constant, Constant3Vector, Constant4Vector, ScalarParameter, VectorParameter"), *FoundExpr->GetClass()->GetName())));
+
+        const FString ParamName = GetStr(Params, TEXT("parameter_name"), TEXT(""));
+        const bool bValue = HasParam(Params, TEXT("value"));
+        const bool bRGB   = HasParam(Params, TEXT("r")) || HasParam(Params, TEXT("g")) || HasParam(Params, TEXT("b"));
+        const bool bA     = HasParam(Params, TEXT("a"));
+        FString Wrong;
+        if (Number && (bRGB || bA))              Wrong = TEXT("holds one number: pass value, not r, g, b, a");
+        else if (Color && bValue)                Wrong = TEXT("holds a color: pass r, g, b, not value");
+        else if (Const3 && bA)                   Wrong = TEXT("has no alpha");
+        else if (!Name && !ParamName.IsEmpty())  Wrong = TEXT("is no parameter and has no parameter_name");
+        else if (!bValue && !bRGB && !bA && ParamName.IsEmpty()) Wrong = TEXT("was given nothing to set");
+        if (!Wrong.IsEmpty())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s (%s) %s. Nothing was changed"), *ExprName, *FoundExpr->GetClass()->GetName(), *Wrong)));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetExpressionValue", "MCP Set Expression Value"));
         FoundExpr->Modify();
-
-        // Handle Constant (scalar)
-        if (UMaterialExpressionConstant* Const = Cast<UMaterialExpressionConstant>(FoundExpr))
+        if (Number) *Number = GetFloat(Params, TEXT("value"), *Number);
+        if (Color)
         {
-            Const->R = GetFloat(Params, TEXT("value"), 0.f);
+            Color->R = GetFloat(Params, TEXT("r"), Color->R);
+            Color->G = GetFloat(Params, TEXT("g"), Color->G);
+            Color->B = GetFloat(Params, TEXT("b"), Color->B);
+            Color->A = GetFloat(Params, TEXT("a"), Color->A);
         }
-        // Handle Constant3Vector (RGB color)
-        else if (UMaterialExpressionConstant3Vector* Const3 = Cast<UMaterialExpressionConstant3Vector>(FoundExpr))
-        {
-            Const3->Constant.R = GetFloat(Params, TEXT("r"), 0.f);
-            Const3->Constant.G = GetFloat(Params, TEXT("g"), 0.f);
-            Const3->Constant.B = GetFloat(Params, TEXT("b"), 0.f);
-        }
-        // Handle Constant4Vector (RGBA)
-        else if (UMaterialExpressionConstant4Vector* Const4 = Cast<UMaterialExpressionConstant4Vector>(FoundExpr))
-        {
-            Const4->Constant.R = GetFloat(Params, TEXT("r"), 0.f);
-            Const4->Constant.G = GetFloat(Params, TEXT("g"), 0.f);
-            Const4->Constant.B = GetFloat(Params, TEXT("b"), 0.f);
-            Const4->Constant.A = GetFloat(Params, TEXT("a"), 1.f);
-        }
-        // Handle ScalarParameter
-        else if (UMaterialExpressionScalarParameter* ScalarParam = Cast<UMaterialExpressionScalarParameter>(FoundExpr))
-        {
-            ScalarParam->DefaultValue = GetFloat(Params, TEXT("value"), 0.f);
-            const FString ParamName = GetStr(Params, TEXT("parameter_name"), TEXT(""));
-            if (!ParamName.IsEmpty()) ScalarParam->ParameterName = FName(*ParamName);
-        }
-        else
-        {
-            throw std::runtime_error("set_expression_value: unsupported expression type. Supported: Constant, Constant3Vector, Constant4Vector, ScalarParameter");
-        }
+        if (Name && !ParamName.IsEmpty()) *Name = FName(*ParamName);
 
         FoundExpr->MarkPackageDirty();
         UMaterialEditingLibrary::RecompileMaterial(Material);
 
-        return Success(FString::Printf(TEXT("Expression '%s' value updated"), *ExprName));
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("expression"), ExprName);
+        if (Number) Data->SetNumberField(TEXT("value"), *Number);
+        if (Color)  Data->SetStringField(TEXT("value"), Color->ToString());
+        if (Name)   Data->SetStringField(TEXT("parameter_name"), Name->ToString());
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
