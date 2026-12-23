@@ -9,6 +9,7 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
 #include "EditorViewportClient.h"
 #include "LevelEditorViewport.h"
@@ -251,55 +252,50 @@ void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         ThrowIfPIE();
         UWorld* World = GetEditorWorld();
 
-        // Global Nanite settings via console variables
-        if (HasParam(Params, TEXT("enabled")))
-        {
-            const bool bEnable = GetBool(Params, TEXT("enabled"), true);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Nanite %d"), bEnable ? 1 : 0));
-        }
-        if (HasParam(Params, TEXT("max_pixels_per_edge")))
-        {
-            const float PPE = GetFloat(Params, TEXT("max_pixels_per_edge"), 1.f);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Nanite.MaxPixelsPerEdge %f"), PPE));
-        }
-        if (HasParam(Params, TEXT("tessellation")))
-        {
-            const bool bTess = GetBool(Params, TEXT("tessellation"), false);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Nanite.Tessellation %d"), bTess ? 1 : 0));
-        }
-
-        // Per-mesh Nanite enable on a specific actor
         const FString ActorLabel = GetStr(Params, TEXT("label"), TEXT(""));
-        if (!ActorLabel.IsEmpty())
+        if (ActorLabel.IsEmpty())
         {
-            AActor* Actor = RequireActor(ActorLabel);
-            FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetNanite", "MCP Set Nanite Settings"));
+            // The whole editor, by console variables
+            FMCPApplied Out;
+            if (HasParam(Params, TEXT("enabled")))             Out.CVar(TEXT("r.Nanite"), GetBool(Params, TEXT("enabled"), true) ? 1 : 0);
+            if (HasParam(Params, TEXT("max_pixels_per_edge"))) Out.CVar(TEXT("r.Nanite.MaxPixelsPerEdge"), GetFloat(Params, TEXT("max_pixels_per_edge"), 1.f));
+            if (HasParam(Params, TEXT("tessellation")))        Out.CVar(TEXT("r.Nanite.Tessellation"), GetBool(Params, TEXT("tessellation"), false) ? 1 : 0);
+            return SuccessWithData(Out.Report());
+        }
 
-            TArray<UActorComponent*> Comps;
-            Actor->GetComponents(Comps);
-            for (UActorComponent* Comp : Comps)
-            {
-                if (UStaticMeshComponent* SMC = Cast<UStaticMeshComponent>(Comp))
-                {
-                    SMC->Modify();
-                    if (HasParam(Params, TEXT("enabled")))
-                    {
-                        const bool bEnable = GetBool(Params, TEXT("enabled"), true);
-                        if (SMC->GetStaticMesh())
-                        {
-                            SMC->GetStaticMesh()->Modify();
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-                            SMC->GetStaticMesh()->NaniteSettings.bEnabled = bEnable;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-                            SMC->GetStaticMesh()->MarkPackageDirty();
-                        }
-                    }
-                }
-            }
+        // The meshes of one actor
+        AActor* Actor = RequireActor(ActorLabel);
+        if (HasParam(Params, TEXT("max_pixels_per_edge")) || HasParam(Params, TEXT("tessellation")))
+            throw std::runtime_error("max_pixels_per_edge and tessellation belong to the whole editor: call again for them without label. Nothing was changed");
+        if (!HasParam(Params, TEXT("enabled"))) throw std::runtime_error("enabled is required with label");
+        const bool bEnable = GetBool(Params, TEXT("enabled"), true);
+
+        TSet<UStaticMesh*> Meshes;
+        TInlineComponentArray<UStaticMeshComponent*> Comps(Actor);
+        for (UStaticMeshComponent* SMC : Comps)
+            if (SMC && SMC->GetStaticMesh()) Meshes.Add(SMC->GetStaticMesh());
+        if (Meshes.Num() == 0) throw std::runtime_error("The actor has no static mesh");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetNanite", "MCP Set Nanite Settings"));
+        TArray<TSharedPtr<FJsonValue>> Changed, Already;
+        for (UStaticMesh* Mesh : Meshes)
+        {
+            FMeshNaniteSettings Settings = Mesh->GetNaniteSettings();
+            const TSharedPtr<FJsonValue> Path = MakeShared<FJsonValueString>(Mesh->GetPathName());
+            if (static_cast<bool>(Settings.bEnabled) == bEnable) { Already.Add(Path); continue; }
+            Mesh->Modify();
+            Settings.bEnabled = bEnable;
+            Mesh->SetNaniteSettings(Settings);
+            Mesh->NotifyNaniteSettingsChanged(); // rebuilds the mesh
+            Mesh->MarkPackageDirty();
+            Changed.Add(Path);
         }
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("result"), TEXT("Nanite settings applied via console variables."));
+        Data->SetBoolField(TEXT("enabled"), bEnable);
+        Data->SetArrayField(TEXT("changed_assets"), Changed);
+        if (Already.Num()) Data->SetArrayField(TEXT("already_so"), Already);
+        Data->SetStringField(TEXT("note"), TEXT("Nanite is a setting of the mesh asset: every actor with this mesh changes too"));
         return SuccessWithData(Data);
     }));
 
