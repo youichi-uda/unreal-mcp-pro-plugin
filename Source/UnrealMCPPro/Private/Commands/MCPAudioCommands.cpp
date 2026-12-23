@@ -4,6 +4,8 @@
 #include "ScopedTransaction.h"
 #include "Components/AudioComponent.h"
 #include "Sound/SoundCue.h"
+#include "Sound/SoundNodeWavePlayer.h"
+#include "Sound/SoundWave.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "AssetToolsModule.h"
@@ -69,16 +71,38 @@ void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
 
+        // Load every wave before the asset is made: a cue without its sounds is of no use
+        const TArray<FString> WavePaths = GetStrArray(Params, TEXT("waves"));
+        if (WavePaths.Num() > USoundNode::MAX_ALLOWED_CHILD_NODES)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("A random node takes at most %d waves, got %d"),
+                (int32)USoundNode::MAX_ALLOWED_CHILD_NODES, WavePaths.Num())));
         USoundCueFactoryNew* Factory = NewObject<USoundCueFactoryNew>();
+        for (const FString& WavePath : WavePaths)
+        {
+            USoundWave* Wave = LoadObject<USoundWave>(nullptr, *WavePath);
+            if (!Wave)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Sound Wave not found: %s. Nothing was created"), *WavePath)));
+            Factory->InitialSoundWaves.Add(Wave);
+        }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateSoundCue", "MCP Create Sound Cue"));
         UObject* NewAsset = MCPPropertyUtils::CreateAsset(USoundCue::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create SoundCue: %s"), *AssetName)));
 
+        // One wave is a player; several are players under a Random node. Report what the cue plays now.
+        USoundCue* Cue = CastChecked<USoundCue>(NewAsset);
+        TArray<USoundNodeWavePlayer*> Players;
+        Cue->RecursiveFindNode<USoundNodeWavePlayer>(Cue->FirstNode, Players);
+        TArray<TSharedPtr<FJsonValue>> Added;
+        for (USoundNodeWavePlayer* Player : Players)
+            if (USoundWave* Wave = Player->GetSoundWave())
+                Added.Add(MakeShared<FJsonValueString>(Wave->GetPathName()));
+
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset_name"), AssetName);
         Data->SetStringField(TEXT("asset_path"), NewAsset->GetPathName());
+        Data->SetArrayField (TEXT("waves_added"), Added);
         return SuccessWithData(Data);
     }));
 
