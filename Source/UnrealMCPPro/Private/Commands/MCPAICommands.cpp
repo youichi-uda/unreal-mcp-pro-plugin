@@ -73,19 +73,24 @@ namespace MCPBTHelpers
 
     static UBehaviorTreeGraphNode* FindNode(UBehaviorTreeGraph* Graph, const FString& Name)
     {
+        const bool bRoot = Name.IsEmpty() || Name.Equals(TEXT("Root"), ESearchCase::IgnoreCase);
+        TArray<UBehaviorTreeGraphNode*> Named;
         for (UEdGraphNode* N : Graph->Nodes)
         {
             UBehaviorTreeGraphNode* BTN = Cast<UBehaviorTreeGraphNode>(N);
             if (!BTN) continue;
-            if (Name.IsEmpty() || Name.Equals(TEXT("Root"), ESearchCase::IgnoreCase))
-            {
-                if (Cast<UBehaviorTreeGraphNode_Root>(BTN)) return BTN;
-                continue;
-            }
-            if (NodeDisplayName(BTN).Equals(Name, ESearchCase::IgnoreCase) || BTN->GetName() == Name)
-                return BTN;
+            if (bRoot ? Cast<UBehaviorTreeGraphNode_Root>(BTN) != nullptr : BTN->GetName() == Name) return BTN;
+            if (!bRoot && NodeDisplayName(BTN).Equals(Name, ESearchCase::IgnoreCase)) Named.Add(BTN);
         }
-        return nullptr;
+        // Without a node_name every Sequence is called "Sequence"
+        if (Named.Num() > 1)
+        {
+            TArray<FString> Names;
+            for (UBehaviorTreeGraphNode* BTN : Named) Names.Add(BTN->GetName());
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%d nodes are called '%s'. Use one object_name instead: %s"),
+                Named.Num(), *Name, *FString::Join(Names, TEXT(", ")))));
+        }
+        return Named.Num() ? Named[0] : nullptr;
     }
 
     /** Resolve a node class by short name (with or without prefix), class path or Blueprint path. */
@@ -305,6 +310,7 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("node_type"),  NodeType);
         Data->SetStringField(TEXT("node_class"), InstanceClass->GetName());
         Data->SetStringField(TEXT("node_name"),  Instance->GetNodeName());
+        Data->SetStringField(TEXT("object_name"), NewNode->GetName());
         Data->SetStringField(TEXT("parent"),     NodeDisplayName(Parent));
         Data->SetBoolField  (TEXT("runtime_root_set"), BT->RootNode != nullptr);
         if (PropResult.IsValid()) Data->SetObjectField(TEXT("properties"), PropResult->GetObjectField(TEXT("applied")));

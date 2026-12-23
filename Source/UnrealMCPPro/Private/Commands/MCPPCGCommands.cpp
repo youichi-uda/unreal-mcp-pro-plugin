@@ -69,13 +69,22 @@ namespace MCPPCGNodeHelpers
         if (Name.Equals(TEXT("Input"), ESearchCase::IgnoreCase))  return Graph->GetInputNode();
         if (Name.Equals(TEXT("Output"), ESearchCase::IgnoreCase)) return Graph->GetOutputNode();
         for (UPCGNode* Node : Graph->GetNodes())
+            if (Node && Node->GetName() == Name) return Node;
+
+        // Titles are not unique: two spawners have the same one
+        TArray<UPCGNode*> Titled;
+        for (UPCGNode* Node : Graph->GetNodes())
+            if (Node && (NodeName(Node).Equals(Name, ESearchCase::IgnoreCase)
+                || Node->GetNodeTitle(EPCGNodeTitleType::FullTitle).ToString().Equals(Name, ESearchCase::IgnoreCase)))
+                Titled.Add(Node);
+        if (Titled.Num() > 1)
         {
-            if (!Node) continue;
-            if (Node->GetName() == Name || NodeName(Node).Equals(Name, ESearchCase::IgnoreCase)
-                || Node->GetNodeTitle(EPCGNodeTitleType::FullTitle).ToString().Equals(Name, ESearchCase::IgnoreCase))
-                return Node;
+            TArray<FString> Names;
+            for (UPCGNode* Node : Titled) Names.Add(Node->GetName());
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%d PCG nodes are titled '%s'. Use one object_name instead: %s"),
+                Titled.Num(), *Name, *FString::Join(Names, TEXT(", ")))));
         }
-        return nullptr;
+        return Titled.Num() ? Titled[0] : nullptr;
     }
 
     static UPCGNode* RequireNode(UPCGGraph* Graph, const FString& Name)
