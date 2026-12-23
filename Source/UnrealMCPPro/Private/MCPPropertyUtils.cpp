@@ -132,6 +132,9 @@ namespace MCPPropertyUtils
         if ((bIsTextLike && !Prop->IsA<FTextProperty>()) || bScalar)
             if (Value->Type == EJson::Array || Value->Type == EJson::Object) return false;
 
+        if (bIsTextLike && Value->Type != EJson::String && Value->TryGetString(Str))
+            Value = MakeShared<FJsonValueString>(Str);
+
         if (SP && ShortStructText(SP, Value, Str))
             return Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None) != nullptr;
 
