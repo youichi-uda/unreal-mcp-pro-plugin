@@ -233,7 +233,7 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("find_actors"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        UWorld* World = GetEditorWorld();
+        UWorld* World = GetReadWorld(Params);
         const FString NameFilter  = GetStr(Params, TEXT("name_filter"),  TEXT(""));
         const FString ClassFilter = GetStr(Params, TEXT("class_filter"), TEXT(""));
         const FString TagFilter   = GetStr(Params, TEXT("tag_filter"),   TEXT(""));
@@ -266,7 +266,7 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField (TEXT("actors"), ActorArr);
         Data->SetNumberField(TEXT("count"),  (double)ActorArr.Num());
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // -------------------------------------------------------------------------
@@ -275,7 +275,8 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_actor_info"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")));
+        UWorld* World = GetReadWorld(Params);
+        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")), World);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("label"),    Actor->GetActorLabel());
@@ -323,7 +324,7 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         Data->SetArrayField(TEXT("components"), CompArr);
 
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // -------------------------------------------------------------------------

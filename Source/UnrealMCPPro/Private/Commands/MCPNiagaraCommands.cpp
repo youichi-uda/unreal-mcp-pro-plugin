@@ -289,6 +289,7 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString AssetPath  = GetStr(Params, TEXT("asset_path"), TEXT(""));
         const FString ActorLabel = GetStr(Params, TEXT("label"), TEXT(""));
 
+        UWorld* World = GetReadWorld(Params);
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
 
         // Mode 1: query a Niagara system asset
@@ -313,7 +314,7 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         // Mode 2: query a Niagara component on an actor
         else if (!ActorLabel.IsEmpty())
         {
-            AActor* Actor = RequireActor(ActorLabel);
+            AActor* Actor = RequireActor(ActorLabel, World);
             UNiagaraComponent* NC = Actor->FindComponentByClass<UNiagaraComponent>();
             if (!NC) throw std::runtime_error("Actor has no NiagaraComponent");
 
@@ -331,7 +332,6 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         else
         {
             // List all Niagara components in the level
-            UWorld* World = GetEditorWorld();
             TArray<TSharedPtr<FJsonValue>> NcArr;
             for (TActorIterator<AActor> It(World); It; ++It)
             {
@@ -351,6 +351,6 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Data->SetNumberField(TEXT("count"),              (double)NcArr.Num());
         }
 
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 }

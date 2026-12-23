@@ -224,7 +224,7 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_scene_stats"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        UWorld* World = GetEditorWorld();
+        UWorld* World = GetReadWorld(Params);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
 
@@ -247,6 +247,6 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("note"),
             TEXT("For triangle/draw-call counts use stat SceneRendering in the viewport console."));
 
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 }

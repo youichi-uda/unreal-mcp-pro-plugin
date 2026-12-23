@@ -14,7 +14,8 @@ void FMCPTransformCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_transform"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")));
+        UWorld* World = GetReadWorld(Params);
+        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")), World);
         const FTransform T = Actor->GetActorTransform();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
@@ -38,7 +39,7 @@ void FMCPTransformCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Scale->SetNumberField(TEXT("z"), T.GetScale3D().Z);
         Data->SetObjectField(TEXT("scale"), Scale);
 
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // -------------------------------------------------------------------------

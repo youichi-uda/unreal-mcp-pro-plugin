@@ -189,7 +189,8 @@ void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString ActorLabel = GetStr(Params, TEXT("label"), TEXT(""));
         if (ActorLabel.IsEmpty()) throw std::runtime_error("label is required");
 
-        AActor* Actor = RequireActor(ActorLabel);
+        UWorld* World = GetReadWorld(Params);
+        AActor* Actor = RequireActor(ActorLabel, World);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("actor_label"), ActorLabel);
@@ -231,6 +232,6 @@ void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         Data->SetArrayField (TEXT("audio_components"), AudioCompArr);
         Data->SetNumberField(TEXT("component_count"),  (double)AudioCompArr.Num());
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 }

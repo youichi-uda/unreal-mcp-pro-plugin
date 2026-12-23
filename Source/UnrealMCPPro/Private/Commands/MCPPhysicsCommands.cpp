@@ -278,7 +278,8 @@ void FMCPPhysicsCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString Label = GetStr(Params, TEXT("label"), TEXT(""));
         if (Label.IsEmpty()) throw std::runtime_error("label is required");
 
-        AActor* Actor = RequireActor(Label);
+        UWorld* World = GetReadWorld(Params);
+        AActor* Actor = RequireActor(Label, World);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("actor"), Actor->GetActorLabel());
@@ -343,6 +344,6 @@ void FMCPPhysicsCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Data->SetBoolField(TEXT("has_primitive_component"), false);
         }
 
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 }

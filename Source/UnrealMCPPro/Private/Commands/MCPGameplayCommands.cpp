@@ -172,8 +172,7 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_gameplay_info"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        UWorld* World = GetEditorWorld();
-        if (!World) throw std::runtime_error("No editor world available");
+        UWorld* World = GetReadWorld(Params);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
 
@@ -210,6 +209,6 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const bool bGASAvailable = FindObject<UClass>(nullptr, TEXT("/Script/GameplayAbilities.AbilitySystemComponent")) != nullptr;
         Data->SetBoolField(TEXT("gameplay_abilities_available"), bGASAvailable);
 
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 }

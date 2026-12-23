@@ -19,7 +19,8 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("list_components"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")));
+        UWorld* World = GetReadWorld(Params);
+        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")), World);
         const FString ClassFilter = GetStr(Params, TEXT("class_filter"), TEXT(""));
 
         TArray<UActorComponent*> Components;
@@ -52,7 +53,7 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField (TEXT("components"), CompArr);
         Data->SetNumberField(TEXT("count"),      (double)CompArr.Num());
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // -------------------------------------------------------------------------
@@ -143,7 +144,8 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_component_properties"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")));
+        UWorld* World = GetReadWorld(Params);
+        AActor* Actor = RequireActor(GetStr(Params, TEXT("label")), World);
         const FString CompName = GetStr(Params, TEXT("component_name"), TEXT(""));
         if (CompName.IsEmpty()) throw std::runtime_error("component_name is required");
 
@@ -185,7 +187,7 @@ void FMCPComponentCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField(TEXT("properties"), PropArr);
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // -------------------------------------------------------------------------

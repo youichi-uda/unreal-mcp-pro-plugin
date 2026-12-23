@@ -444,8 +444,7 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_ai_info"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        UWorld* World = GetEditorWorld();
-        if (!World) throw std::runtime_error("No editor world available");
+        UWorld* World = GetReadWorld(Params);
 
         const FString ActorLabel = GetStr(Params, TEXT("label"), TEXT(""));
 
@@ -498,6 +497,6 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField (TEXT("ai_controllers"), AIArr);
         Data->SetNumberField(TEXT("count"),          (double)AIArr.Num());
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 }

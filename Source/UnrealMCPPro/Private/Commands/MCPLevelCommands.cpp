@@ -70,7 +70,7 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_level_info"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        UWorld* World = GetEditorWorld();
+        UWorld* World = GetReadWorld(Params);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("map_name"),       World->GetMapName());
@@ -90,7 +90,7 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         Data->SetArrayField (TEXT("streaming_levels"), StreamingArr);
         Data->SetNumberField(TEXT("actor_count"),      (double)World->PersistentLevel->Actors.Num());
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // -------------------------------------------------------------------------
@@ -259,7 +259,7 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_world_outliner"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        UWorld* World = GetEditorWorld();
+        UWorld* World = GetReadWorld(Params);
         const FString FilterClass = GetStr(Params, TEXT("filter_class"), TEXT(""));
 
         TArray<TSharedPtr<FJsonValue>> ActorArray;
@@ -302,7 +302,7 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField (TEXT("actors"), ActorArray);
         Data->SetNumberField(TEXT("count"),  (double)ActorArray.Num());
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // -------------------------------------------------------------------------
