@@ -2,6 +2,7 @@
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Blueprint.h"
 #include "Factories/Factory.h"
 #include "JsonObjectConverter.h"
 #include "Misc/PackageName.h"
@@ -186,6 +187,34 @@ namespace MCPPropertyUtils
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' already exists in %s (%s). Use another name"),
                 *Wanted, *Outer->GetName(), *Old->GetClass()->GetName())));
         return MakeUniqueObjectName(Outer, Class, Name);
+    }
+
+    UClass* RequireClass(const FString& InName, UClass* Base)
+    {
+        const FString Name = InName.TrimStartAndEnd();
+        UClass* Found = nullptr;
+        if (Name.StartsWith(TEXT("/")))
+        {
+            if (UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *Name, nullptr, LOAD_NoWarn | LOAD_Quiet))
+                Found = BP->GeneratedClass;
+            else
+                Found = LoadObject<UClass>(nullptr, *Name, nullptr, LOAD_NoWarn | LOAD_Quiet);
+        }
+        else if (!Name.IsEmpty())
+        {
+            Found = FindFirstObject<UClass>(*Name, EFindFirstObjectOptions::NativeFirst);
+            if (!Found && Name.Len() > 1 && (Name[0] == TEXT('U') || Name[0] == TEXT('A')))
+                Found = FindFirstObject<UClass>(*Name.Mid(1), EFindFirstObjectOptions::NativeFirst);
+            if (!Found)
+                if (UBlueprint* BP = Cast<UBlueprint>(FindAssetByName(UBlueprint::StaticClass(), Name)))
+                    Found = BP->GeneratedClass;
+        }
+        if (!Found)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Class not found: %s. Use a class path (/Script/Module.Class) or a Blueprint path"), *InName)));
+        if (Base && !Found->IsChildOf(Base))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s is not a %s"), *Found->GetName(), *Base->GetName())));
+        return Found;
     }
 
     UObject* FindAssetByName(UClass* AssetClass, const FString& Name, const FString& RootHint)

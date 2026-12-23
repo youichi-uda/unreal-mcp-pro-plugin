@@ -7,6 +7,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "KismetCompilerModule.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Kismet2/BlueprintEditorUtils.h"
 #include "Factories/BlueprintFactory.h"
 #include "GameplayTagsManager.h"
 #include "GameplayTagsModule.h"
@@ -38,8 +39,12 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!GAClass)
             throw std::runtime_error("GameplayAbility class not found. Ensure the GameplayAbilities plugin is enabled in your project.");
 
+        UClass* ParentClass = MCPPropertyUtils::RequireClass(GetStr(Params, TEXT("parent_class"), GAClass->GetPathName()), GAClass);
+        if (!FKismetEditorUtilities::CanCreateBlueprintOfClass(ParentClass))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("A Blueprint cannot be based on %s"), *ParentClass->GetName())));
+
         UBlueprintFactory* Factory = NewObject<UBlueprintFactory>();
-        Factory->ParentClass = GAClass;
+        Factory->ParentClass = ParentClass;
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateGA", "MCP Create Gameplay Ability"));
         UObject* NewAsset = MCPPropertyUtils::CreateAsset(UBlueprint::StaticClass(), AssetName, AssetPath, Factory);
@@ -49,7 +54,7 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset_name"),  AssetName);
         Data->SetStringField(TEXT("asset_path"),  NewAsset->GetPathName());
-        Data->SetStringField(TEXT("parent_class"), TEXT("GameplayAbility"));
+        Data->SetStringField(TEXT("parent_class"), ParentClass->GetPathName());
         return SuccessWithData(Data);
     }));
 
@@ -67,6 +72,10 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!GEClass)
             throw std::runtime_error("GameplayEffect class not found. Ensure the GameplayAbilities plugin is enabled in your project.");
 
+        const FString Policy = GetStr(Params, TEXT("duration_policy"), TEXT("Instant"));
+        if (Policy != TEXT("Instant") && Policy != TEXT("Infinite") && Policy != TEXT("HasDuration"))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("duration_policy must be Instant, Infinite or HasDuration, got '%s'"), *Policy)));
+
         UBlueprintFactory* Factory = NewObject<UBlueprintFactory>();
         Factory->ParentClass = GEClass;
 
@@ -75,10 +84,22 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create Gameplay Effect Blueprint: %s"), *AssetName)));
 
+        // The policy is a default value of the new class
+        UBlueprint* Blueprint = CastChecked<UBlueprint>(NewAsset);
+        UObject* Defaults = Blueprint->GeneratedClass ? Blueprint->GeneratedClass->GetDefaultObject() : nullptr;
+        FString PolicyError = TEXT("the new Blueprint has no class");
+        if (!Defaults || !MCPPropertyUtils::SetPropertyFromJson(Defaults, TEXT("DurationPolicy"), MakeShared<FJsonValueString>(Policy), PolicyError))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s was created, but its duration policy could not be set: %s"),
+                *NewAsset->GetPathName(), *PolicyError)));
+        FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset_name"),  AssetName);
         Data->SetStringField(TEXT("asset_path"),  NewAsset->GetPathName());
         Data->SetStringField(TEXT("parent_class"), TEXT("GameplayEffect"));
+        Data->SetStringField(TEXT("duration_policy"), MCPPropertyUtils::ExportValue(Defaults, MCPPropertyUtils::FindPropertyLoose(Defaults->GetClass(), TEXT("DurationPolicy"))));
+        if (Policy == TEXT("HasDuration"))
+            Data->SetStringField(TEXT("note"), TEXT("The duration itself (DurationMagnitude) is still the default. Set it in the Blueprint."));
         return SuccessWithData(Data);
     }));
 

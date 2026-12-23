@@ -50,6 +50,12 @@ namespace MCPPropertyUtils
      */
     FName FreeObjectName(UObject* Outer, UClass* Class, const FString& Wanted);
 
+    /**
+     * A class by class path, Blueprint path or short name (with or without the A/U prefix; a Blueprint's
+     * asset name works too). Throws if it is not found or is not a Base.
+     */
+    UClass* RequireClass(const FString& Name, UClass* Base);
+
     /** Find an asset of AssetClass by short name in the asset registry (prefers RootHint, e.g. "/Niagara/"). */
     UObject* FindAssetByName(UClass* AssetClass, const FString& Name, const FString& RootHint = FString());
 }
