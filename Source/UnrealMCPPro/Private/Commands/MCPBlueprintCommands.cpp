@@ -276,15 +276,9 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
 
         // Resolve parent class
-        UClass* Parent = AActor::StaticClass();
-        for (TObjectIterator<UClass> It; It; ++It)
-        {
-            if (It->GetName() == ParentClass || It->GetPathName() == ParentClass)
-            {
-                Parent = *It;
-                break;
-            }
-        }
+        UClass* Parent = MCPPropertyUtils::RequireClass(ParentClass, UObject::StaticClass());
+        if (!FKismetEditorUtilities::CanCreateBlueprintOfClass(Parent))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("A Blueprint cannot be based on %s. Nothing was created"), *Parent->GetName())));
 
         UBlueprintFactory* Factory = NewObject<UBlueprintFactory>();
         Factory->ParentClass = Parent;
@@ -297,7 +291,7 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset_name"),    BP->GetName());
         Data->SetStringField(TEXT("package_name"),  BP->GetOutermost()->GetName());
-        Data->SetStringField(TEXT("parent_class"),  Parent->GetName());
+        Data->SetStringField(TEXT("parent_class"),  BP->ParentClass ? BP->ParentClass->GetPathName() : FString());
         return SuccessWithData(Data);
     }));
 
