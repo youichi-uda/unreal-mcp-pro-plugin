@@ -147,18 +147,31 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
                 TEXT("lod_index %d is out of range (mesh has %d LODs)"), LODIndex, LODCount)));
 
+        if (!Mesh->IsSourceModelValid(LODIndex))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("LOD %d has no source model, so it has no settings of its own"), LODIndex)));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetMeshLOD", "MCP Set Mesh LOD"));
         Mesh->Modify();
 
+        bool bAutoOff = false;
         // Apply screen size threshold if provided
-        if (ScreenSize >= 0.f && Mesh->IsSourceModelValid(LODIndex))
+        if (ScreenSize >= 0.f)
         {
+            // While the engine computes the sizes it ignores the written ones. Keep its values for the other LODs.
+            if (Mesh->GetAutoComputeLODScreenSize())
+            {
+                for (int32 i = 0; i < LODCount; ++i)
+                    if (Mesh->IsSourceModelValid(i) && Mesh->GetRenderData())
+                        Mesh->GetSourceModel(i).ScreenSize.Default = Mesh->GetRenderData()->ScreenSize[i].Default;
+                Mesh->SetAutoComputeLODScreenSize(false);
+                bAutoOff = true;
+            }
             FStaticMeshSourceModel& SourceModel = Mesh->GetSourceModel(LODIndex);
             SourceModel.ScreenSize.Default = ScreenSize;
         }
 
         // Apply reduction settings if provided
-        if (ReductionPct >= 0.f && Mesh->IsSourceModelValid(LODIndex))
+        if (ReductionPct >= 0.f)
         {
             FStaticMeshSourceModel& SourceModel = Mesh->GetSourceModel(LODIndex);
             SourceModel.ReductionSettings.PercentTriangles = FMath::Clamp(
@@ -191,6 +204,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         Data->SetStringField(TEXT("asset"),      Mesh->GetPathName());
         Data->SetNumberField(TEXT("lod_count"),  (double)LODCount);
         Data->SetArrayField (TEXT("lods"),       LODArr);
+        if (bAutoOff) Data->SetStringField(TEXT("note"), TEXT("Auto Compute LOD Distances was on and is off now; the other LODs keep the values it had computed"));
+        for (int32 i = 1; ScreenSize >= 0.f && i < LODCount; ++i)
+            if (Mesh->IsSourceModelValid(i) && Mesh->IsSourceModelValid(i - 1)
+                && Mesh->GetSourceModel(i).ScreenSize.Default >= Mesh->GetSourceModel(i - 1).ScreenSize.Default)
+            {
+                Data->SetStringField(TEXT("warning"), FString::Printf(TEXT("The screen size of LOD %d is not smaller than that of LOD %d, so one of them is never shown"), i, i - 1));
+                break;
+            }
         return SuccessWithData(Data);
     }));
 
@@ -223,11 +244,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         Mesh->Modify();
         BodySetup->Modify();
 
+        int32 Removed = 0;
         FString TypeLower = CollisionType.ToLower();
         if (TypeLower == TEXT("nocollision") || TypeLower == TEXT("none"))
         {
             BodySetup->CollisionTraceFlag = CTF_UseDefault;
             BodySetup->DefaultInstance.SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Removed = BodySetup->AggGeom.GetElementCount();
             // Clear all simple shapes
             BodySetup->RemoveSimpleCollision();
         }
@@ -243,10 +266,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         }
         else if (TypeLower == TEXT("custom"))
         {
-            if (bComplexSimple)
-                BodySetup->CollisionTraceFlag = CTF_UseComplexAsSimple;
-            else
-                BodySetup->CollisionTraceFlag = CTF_UseSimpleAndComplex;
+            BodySetup->CollisionTraceFlag = CTF_UseSimpleAndComplex;
         }
         else
         {
@@ -254,6 +274,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
                 TEXT("Unknown collision_type '%s'. Valid: NoCollision, BlockAll, OverlapAll, Custom"),
                 *CollisionType)));
         }
+        if (bComplexSimple) BodySetup->CollisionTraceFlag = CTF_UseComplexAsSimple;
 
         Mesh->PostEditChange();
         Mesh->MarkPackageDirty();
@@ -261,7 +282,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset"),          Mesh->GetPathName());
         Data->SetStringField(TEXT("collision_type"),  CollisionType);
-        Data->SetBoolField  (TEXT("complex_as_simple"), bComplexSimple);
+        Data->SetBoolField  (TEXT("complex_as_simple"), BodySetup->CollisionTraceFlag == CTF_UseComplexAsSimple);
+        const int32 Shapes = BodySetup->AggGeom.GetElementCount();
+        Data->SetNumberField(TEXT("simple_shapes"), (double)Shapes);
+        if (Removed) Data->SetNumberField(TEXT("simple_shapes_removed"), (double)Removed);
+        if (Shapes == 0 && !bComplexSimple && TypeLower != TEXT("nocollision") && TypeLower != TEXT("none"))
+            Data->SetStringField(TEXT("warning"), TEXT("The mesh has no simple collision shape, so characters and physics bodies pass through it. Use complex_as_simple, or add a shape in the mesh editor"));
         return SuccessWithData(Data);
     }));
 
