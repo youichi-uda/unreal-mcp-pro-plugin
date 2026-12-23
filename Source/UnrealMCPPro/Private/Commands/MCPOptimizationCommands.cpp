@@ -80,19 +80,25 @@ void FMCPOptimizationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         const int32 MaxTextures = GetInt(Params, TEXT("max_results"), 100);
 
-        TArray<TSharedPtr<FJsonValue>> TexArr;
-        int32 TotalTextures = 0;
+        // Count them all first: the totals are about the project, only the list is cut
+        TArray<TPair<UTexture2D*, int64>> All;
         int64 TotalSizeBytes = 0;
-
-        for (TObjectIterator<UTexture> It; It && TexArr.Num() < MaxTextures; ++It)
+        for (TObjectIterator<UTexture2D> It; It; ++It)
         {
-            UTexture* Tex = *It;
-            if (!Tex || !Tex->IsA<UTexture2D>()) continue;
-            if (Tex->GetOutermost() == GetTransientPackage()) continue;
+            if (It->GetOutermost() == GetTransientPackage()) continue;
+            const int64 Size = It->CalcTextureMemorySizeEnum(TMC_AllMips);
+            TotalSizeBytes += Size;
+            All.Emplace(*It, Size);
+        }
+        All.Sort([](const TPair<UTexture2D*, int64>& A, const TPair<UTexture2D*, int64>& B) { return A.Value > B.Value; });
+        const int32 TotalTextures = All.Num();
 
-            ++TotalTextures;
-            const int64 MemSize = Tex->CalcTextureMemorySizeEnum(TMC_AllMips);
-            TotalSizeBytes += MemSize;
+        TArray<TSharedPtr<FJsonValue>> TexArr;
+        for (const auto& Pair : All)
+        {
+            if (TexArr.Num() >= MaxTextures) break;
+            UTexture2D* Tex = Pair.Key;
+            const int64 MemSize = Pair.Value;
 
             TSharedPtr<FJsonObject> TexData = MakeShared<FJsonObject>();
             TexData->SetStringField(TEXT("name"),        Tex->GetName());
@@ -119,6 +125,8 @@ void FMCPOptimizationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField (TEXT("textures"),              TexArr);
         Data->SetNumberField(TEXT("shown_count"),           (double)TexArr.Num());
+        Data->SetBoolField  (TEXT("truncated"),             TexArr.Num() < TotalTextures);
+        Data->SetStringField(TEXT("order"),                 TEXT("largest first; loaded textures only, the engine's own included"));
         Data->SetNumberField(TEXT("total_texture_count"),   (double)TotalTextures);
         Data->SetNumberField(TEXT("total_size_bytes"),      (double)TotalSizeBytes);
         Data->SetNumberField(TEXT("total_size_mb"),         (double)(TotalSizeBytes / (1024 * 1024)));
