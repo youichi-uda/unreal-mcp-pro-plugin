@@ -8,6 +8,7 @@
 #include "Modules/ModuleManager.h"
 #include "Engine/World.h"
 #include "MCPPythonBridge.h"
+#include "Misc/Base64.h"
 
 // IPythonScriptPlugin interface for executing Python code
 // Loaded dynamically to avoid hard compile dependency
@@ -18,20 +19,6 @@ namespace MCPPythonHelper
         return FModuleManager::Get().GetModule(TEXT("PythonScriptPlugin"));
     }
 
-    // Execute a Python string via GEngine->Exec which routes through the Python plugin
-    static bool ExecPython(const FString& Script, UWorld* World)
-    {
-        if (!GEngine) return false;
-        const FString Cmd = FString::Printf(TEXT("py \"%s\""), *Script.Replace(TEXT("\""), TEXT("'")));
-        return GEngine->Exec(World, *Cmd);
-    }
-
-    static bool ExecPythonFile(const FString& FilePath, UWorld* World)
-    {
-        if (!GEngine) return false;
-        const FString Cmd = FString::Printf(TEXT("py \"%s\""), *FilePath);
-        return GEngine->Exec(World, *Cmd);
-    }
 }
 
 void FMCPPythonCommands::Register(TSharedRef<FMCPCommandRouter> Router)
@@ -61,25 +48,48 @@ void FMCPPythonCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("run_python_script"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        const FString FilePath = GetStr(Params, TEXT("file_path"), TEXT(""));
-        if (FilePath.IsEmpty()) throw std::runtime_error("file_path is required");
+        const FString Given = GetStr(Params, TEXT("file_path"), TEXT(""));
+        if (Given.IsEmpty()) throw std::runtime_error("file_path is required");
+        MCPPythonBridge::RequireAvailable(TEXT("run_python_script"));
 
-        if (!MCPPythonHelper::GetPythonModule())
-            throw std::runtime_error("PythonScriptPlugin is not loaded. Enable it in Plugins settings.");
-
-        // Verify file exists
+        const FString FilePath = FPaths::ConvertRelativePathToFull(Given);
         if (!IFileManager::Get().FileExists(*FilePath))
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Script file not found: %s"), *FilePath)));
 
-        UWorld* World = GetEditorWorld();
+        // The "py" console command says yes even if the script fails, so the file runs as execute_python runs code.
+        // The path and the arguments travel as base64 of UTF-8: no quoting reaches the Python source.
+        const auto Encode = [](const FString& Text)
+        {
+            FTCHARToUTF8 Utf8(*Text);
+            return FString(TEXT("_mcp_b64.b64decode('")) + FBase64::Encode(TArray<uint8>((const uint8*)Utf8.Get(), Utf8.Length())) + TEXT("').decode('utf-8')");
+        };
+        TArray<FString> Argv = { Encode(FilePath) };
+        for (const FString& Arg : GetStrArray(Params, TEXT("args"))) Argv.Add(Encode(Arg));
+        const FString Code = FString::Printf(
+            TEXT("import sys, os, base64 as _mcp_b64\n")
+            TEXT("_argv, _path = sys.argv, list(sys.path)\n")
+            TEXT("sys.argv = [%s]\n")
+            TEXT("sys.path.insert(0, os.path.dirname(sys.argv[0]))\n")
+            TEXT("try:\n")
+            TEXT("    with open(sys.argv[0], 'rb') as _f:\n")
+            TEXT("        _code = compile(_f.read(), sys.argv[0], 'exec')\n")
+            TEXT("    exec(_code, {'__name__': '__main__', '__file__': sys.argv[0], '__builtins__': __builtins__})\n")
+            TEXT("except SystemExit as _e:\n")
+            TEXT("    if _e.code not in (None, 0):\n")
+            TEXT("        raise\n")
+            TEXT("finally:\n")
+            TEXT("    sys.argv, sys.path[:] = _argv, _path\n"), *FString::Join(Argv, TEXT(", ")));
 
-        const FString PythonCmd = FString::Printf(TEXT("py \"%s\""), *FilePath);
-        bool bOk = GEditor->Exec(World, *PythonCmd);
+        FString Output, Errors;
+        if (!MCPPythonBridge::ExecCode(Code, Output, Errors))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The script stopped with an error:\n%s%s"),
+                *Errors.Right(4000), Output.IsEmpty() ? TEXT("") : *(TEXT("\nOutput:\n") + Output.Left(2000)))));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetBoolField  (TEXT("executed"),    bOk);
-        Data->SetStringField(TEXT("file_path"),   FilePath);
-        Data->SetStringField(TEXT("note"),        TEXT("Output appears in the Unreal Output Log. Use get_output_log to see Python print() output."));
+        Data->SetBoolField  (TEXT("executed"),  true);
+        Data->SetStringField(TEXT("file_path"), FilePath);
+        Data->SetStringField(TEXT("output"),    Output.Left(20000));
+        if (!Errors.IsEmpty()) Data->SetStringField(TEXT("warnings"), Errors.Left(4000));
         return SuccessWithData(Data);
     }));
 
