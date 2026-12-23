@@ -9,7 +9,21 @@
 #include "Interfaces/IPluginManager.h"
 #include "Interfaces/IProjectManager.h"
 #include "ProjectDescriptor.h"
+#include <stdexcept>
 // GameProjectGenerationModule not needed
+
+/** "DefaultGame", "DefaultGame.ini" or "Game" -> "Game": the project's Config/Default<Type>.ini. */
+static FString IniType(const FString& IniFile)
+{
+    FString Type = IniFile;
+    if (Type.EndsWith(TEXT(".ini"))) Type.LeftChopInline(4);
+    if (Type.StartsWith(TEXT("Default"))) Type.RightChopInline(7);
+    if (Type.IsEmpty() || Type.Contains(TEXT("/")) || Type.Contains(TEXT("\\")) || Type.Contains(TEXT(".")))
+        throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("ini_file '%s': use the name of a file in the project's Config folder, such as DefaultGame or DefaultEngine"), *IniFile)));
+    return Type;
+}
+
+static FString IniPath(const FString& Type) { return FPaths::ProjectConfigDir() / FString::Printf(TEXT("Default%s.ini"), *Type); }
 
 void FMCPProjectCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -44,51 +58,53 @@ void FMCPProjectCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString Key      = GetStr(Params, TEXT("key"),      TEXT(""));
         const FString IniFile  = GetStr(Params, TEXT("ini_file"), TEXT("DefaultGame"));
 
-        // Resolve ini file path
-        FString ResolvedIni;
-        if (IniFile.StartsWith(TEXT("/")))
-        {
-            ResolvedIni = IniFile;
-        }
-        else
-        {
-            ResolvedIni = FPaths::ProjectConfigDir() / IniFile + TEXT(".ini");
-        }
+        // Straight from the disk. The copy GConfig keeps of such a file shows values that were never written.
+        const FString Type = IniType(IniFile);
+        const FString ResolvedIni = IniPath(Type);
+        FConfigFile File;
+        if (FPaths::FileExists(ResolvedIni)) File.Read(ResolvedIni);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
 
         if (!Key.IsEmpty())
         {
             FString Value;
-            if (GConfig->GetString(*Section, *Key, Value, ResolvedIni))
+            if (File.GetString(*Section, *Key, Value))
             {
                 Data->SetStringField(TEXT("value"), Value);
+                Data->SetBoolField  (TEXT("found"),  true);
             }
             else
             {
                 Data->SetStringField(TEXT("value"), TEXT(""));
                 Data->SetBoolField  (TEXT("found"),  false);
             }
+            // With the engine's defaults and the other layers
+            FString InUse;
+            if (GConfig->GetString(*Section, *Key, InUse, GConfig->GetConfigFilename(*Type)))
+                Data->SetStringField(TEXT("value_in_use"), InUse);
         }
         else
         {
             // Return all keys in section
-            TArray<FString> SectionKeys;
-            GConfig->GetSection(*Section, SectionKeys, ResolvedIni);
             TArray<TSharedPtr<FJsonValue>> Entries;
-            for (const FString& Raw : SectionKeys)
+            if (const FConfigSection* Found = File.FindSection(Section))
             {
-                FString K, V;
-                if (Raw.Split(TEXT("="), &K, &V))
+                for (const auto& Pair : *Found)
                 {
                     TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
-                    Entry->SetStringField(TEXT("key"),   K.TrimStartAndEnd());
-                    Entry->SetStringField(TEXT("value"), V.TrimStartAndEnd());
+                    Entry->SetStringField(TEXT("key"),   Pair.Key.ToString());
+                    Entry->SetStringField(TEXT("value"), Pair.Value.GetValue());
                     Entries.Add(MakeShared<FJsonValueObject>(Entry));
                 }
             }
+            else
+            {
+                Data->SetBoolField(TEXT("found"), false);
+            }
             Data->SetArrayField(TEXT("settings"), Entries);
         }
+        Data->SetStringField(TEXT("file"), ResolvedIni);
 
         return SuccessWithData(Data);
     }));
@@ -107,20 +123,28 @@ void FMCPProjectCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (Section.IsEmpty()) throw std::runtime_error("section is required");
         if (Key.IsEmpty())     throw std::runtime_error("key is required");
 
-        FString ResolvedIni;
-        if (IniFile.StartsWith(TEXT("/")))
-        {
-            ResolvedIni = IniFile;
-        }
-        else
-        {
-            ResolvedIni = FPaths::ProjectConfigDir() / IniFile + TEXT(".ini");
-        }
+        const FString Type = IniType(IniFile);
+        const FString ResolvedIni = IniPath(Type);
 
-        GConfig->SetString(*Section, *Key, *Value, ResolvedIni);
-        GConfig->Flush(false, ResolvedIni);
+        // SetString() + Flush() on the path of a Default*.ini changes only a copy in memory: the engine marks such files
+        // "do not save", and Flush() still returns true. This call edits the file and keeps its other lines.
+        const bool bSet = GConfig->SetInSectionOfStaticLayer(*Section, FName(*Key), Value, GConfig->GetConfigFilename(*Type),
+            FString::Printf(TEXT("/Config/Default%s.ini"), *Type), /*bWriteFile=*/true);
 
-        return Success();
+        // Believe the disk only
+        FConfigFile OnDisk;
+        if (FPaths::FileExists(ResolvedIni)) OnDisk.Read(ResolvedIni);
+        FString Now;
+        const bool bThere = OnDisk.GetString(*Section, *Key, Now);
+        if (!bSet || !bThere || Now != Value)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s was not written: it has %s for [%s] %s (is the file read-only or not checked out?)"),
+                *ResolvedIni, bThere ? *(TEXT("'") + Now + TEXT("'")) : TEXT("no value"), *Section, *Key)));
+
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("file"),  ResolvedIni);
+        Data->SetStringField(TEXT("value"), Now);
+        Data->SetStringField(TEXT("note"),  TEXT("Written to the file. Most settings are read when the editor starts, so restart it to use the new value"));
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
