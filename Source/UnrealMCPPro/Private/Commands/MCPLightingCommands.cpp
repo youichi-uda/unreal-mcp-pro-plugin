@@ -164,25 +164,6 @@ void FMCPLightingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     }));
 
     // -------------------------------------------------------------------------
-    // build_lighting
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("build_lighting"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        ThrowIfPIE();
-        UWorld* World = GetEditorWorld();
-
-        FLightingBuildOptions Options;
-        Options.bOnlyBuildSelected      = GetBool(Params, TEXT("only_selected"),      false);
-        Options.bOnlyBuildCurrentLevel  = GetBool(Params, TEXT("only_current_level"), false);
-        // bBuildReflectionCaptures removed in UE 5.7
-
-        GEditor->BuildLighting(Options);
-
-        return Success();
-    }));
-
-    // -------------------------------------------------------------------------
     // set_skylight
     // -------------------------------------------------------------------------
     Router->Register(TEXT("set_skylight"), FMCPCommandHandler::CreateLambda(

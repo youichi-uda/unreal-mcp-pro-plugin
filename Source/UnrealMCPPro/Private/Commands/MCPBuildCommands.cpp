@@ -1,6 +1,8 @@
 #include "Commands/MCPBuildCommands.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
+#include "RenderUtils.h"
+#include "GameFramework/WorldSettings.h"
 #include "Engine/World.h"
 #include "LevelEditor.h"
 #include "Misc/FileHelper.h"
@@ -38,8 +40,9 @@ namespace
 
 void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
-    // build_lighting_maps
-    Router->Register(TEXT("build_lighting_maps"), FMCPCommandHandler::CreateLambda(
+    // build_lighting, build_lighting_maps
+    for (const TCHAR* Name : { TEXT("build_lighting"), TEXT("build_lighting_maps") })
+    Router->Register(Name, FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
         ThrowIfPIE();
@@ -58,6 +61,15 @@ void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             throw std::runtime_error("quality must be one of Preview, Medium, High, Production");
         Options.QualityLevel = BuildQuality;
 
+        // The engine only logs "Skipping Lighting Build!" and returns in these cases
+        if (!IsStaticLightingAllowed())
+            throw std::runtime_error("Static lighting is off in this project (Project Settings > Rendering > Allow Static Lighting). Nothing was built");
+        if (const AWorldSettings* WS = GetEditorWorld() ? GetEditorWorld()->GetWorldSettings() : nullptr)
+            if (WS->bForceNoPrecomputedLighting)
+                throw std::runtime_error("This level has Force No Precomputed Lighting set in World Settings. Nothing was built");
+        if (GEditor->IsLightingBuildCurrentlyRunning())
+            throw std::runtime_error("A lighting build is already running; see get_build_status");
+
         GEditor->BuildLighting(Options);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
@@ -65,7 +77,8 @@ void FMCPBuildCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetNumberField(TEXT("quality_level"),   (double)(int32)Options.QualityLevel);
         Data->SetBoolField  (TEXT("only_selected"),   Options.bOnlyBuildSelected);
         Data->SetBoolField  (TEXT("only_current"),    Options.bOnlyBuildCurrentLevel);
-        Data->SetStringField(TEXT("result"),          TEXT("Lighting build triggered. Check the Output Log for progress."));
+        Data->SetBoolField  (TEXT("running"),         GEditor->IsLightingBuildCurrentlyRunning());
+        Data->SetStringField(TEXT("result"),          TEXT("The build was started and goes on in the background. Save only after it has ended: see get_build_status and the output log."));
         return SuccessWithData(Data);
     }));
 
