@@ -1,7 +1,6 @@
 #include "Commands/MCPLevelCommands.h"
 #include "Editor.h"
 #include "FileHelpers.h"
-#include "FileHelpers.h"
 #include "LevelEditor.h"
 #include "Engine/World.h"
 #include "Engine/LevelStreaming.h"
@@ -12,6 +11,56 @@
 #include "Misc/Paths.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
+#include "CoreGlobals.h"
+
+namespace MCPLevel
+{
+    static FString DirtyNames(const TArray<UPackage*>& Packages)
+    {
+        TArray<FString> Names;
+        for (const UPackage* P : Packages) if (P && P->IsDirty()) Names.AddUnique(P->GetName());
+        const int32 Total = Names.Num();
+        if (Total > 10) { Names.SetNum(10); Names.Add(FString::Printf(TEXT("and %d more"), Total - 10)); }
+        return FString::Join(Names, TEXT(", "));
+    }
+
+    /**
+     * Before another level is opened: save the changes, or drop them, or refuse. The engine's save functions
+     * return true if a file could not be written, so look at what is still unsaved.
+     * Returns the packages whose changes are dropped; give them to KeepChanges() if no level is opened after all.
+     */
+    static TArray<TWeakObjectPtr<UPackage>> LeaveLevel(bool bSave, bool bDiscard)
+    {
+        TArray<TWeakObjectPtr<UPackage>> Dropped;
+        TArray<UPackage*> Dirty;
+        FEditorFileUtils::GetDirtyWorldPackages(Dirty);
+        if (!Dirty.Num()) return Dropped;
+        if (bSave)
+        {
+            // No dialogs: nobody may be there to close them
+            TGuardValue<bool> Unattended(GIsRunningUnattendedScript, true);
+            FEditorFileUtils::SaveDirtyPackages(false, true, false);
+            Dirty.Reset();
+            FEditorFileUtils::GetDirtyWorldPackages(Dirty);
+            if (Dirty.Num())
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Not saved (read-only file, or a level that was never saved and needs save_level with a path): %s. The current level stays open"), *DirtyNames(Dirty))));
+        }
+        else if (bDiscard)
+        {
+            for (UPackage* P : Dirty) if (P) { P->SetDirtyFlag(false); Dropped.Add(P); }
+        }
+        else
+        {
+            throw std::runtime_error("The current level has unsaved changes. Call save_level first, or pass save_current=true or discard_unsaved=true.");
+        }
+        return Dropped;
+    }
+
+    static void KeepChanges(const TArray<TWeakObjectPtr<UPackage>>& Dropped)
+    {
+        for (const TWeakObjectPtr<UPackage>& P : Dropped) if (P.IsValid()) P->SetDirtyFlag(true);
+    }
+}
 
 void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -54,25 +103,6 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString MapPath = GetStr(Params, TEXT("map_path"), TEXT(""));
         if (MapPath.IsEmpty()) throw std::runtime_error("map_path is required");
 
-        // Never let a "Save changes?" dialog block the editor
-        TArray<UPackage*> Dirty;
-        FEditorFileUtils::GetDirtyWorldPackages(Dirty);
-        if (Dirty.Num() > 0)
-        {
-            if (GetBool(Params, TEXT("save_current"), false))
-            {
-                if (!FEditorFileUtils::SaveDirtyPackages(false, true, false))
-                    throw std::runtime_error("Saving the current level failed");
-            }
-            else if (GetBool(Params, TEXT("discard_unsaved"), false))
-            {
-                for (UPackage* P : Dirty) if (P) P->SetDirtyFlag(false);
-            }
-            else
-            {
-                throw std::runtime_error("The current level has unsaved changes. Call save_level first, or pass save_current=true or discard_unsaved=true.");
-            }
-        }
         FString PackageName = MapPath;
         if (PackageName.EndsWith(TEXT(".umap"))) PackageName.LeftChopInline(5);
         int32 Dot;
@@ -80,7 +110,10 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!FPackageName::IsValidLongPackageName(PackageName) || !FPackageName::DoesPackageExist(PackageName))
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Map not found: %s"), *MapPath)));
         const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetMapPackageExtension());
+        // After the checks: a wrong path must not cost the "unsaved" marks of the open level
+        const auto Dropped = MCPLevel::LeaveLevel(GetBool(Params, TEXT("save_current"), false), GetBool(Params, TEXT("discard_unsaved"), false));
         const bool bSuccess = FEditorFileUtils::LoadMap(Filename, /*bLoadAsTemplate=*/false, /*bShowProgress=*/false);
+        if (!bSuccess) MCPLevel::KeepChanges(Dropped);
         if (!bSuccess) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load map: %s"), *MapPath)));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
@@ -105,6 +138,27 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (Path.IsEmpty() && bUntitled)
             throw std::runtime_error("This level has never been saved: pass path, e.g. /Game/Maps/MyLevel (no Save As dialog is opened)");
 
+        // The engine's save functions return true if a file could not be written, and skip what is not marked as changed:
+        // count before and look again after. No dialogs: nobody may be there to close them.
+        auto ToSave = [&]() -> TArray<UPackage*>
+        {
+            ULevel* Level = World->GetCurrentLevel();
+            TArray<UPackage*> Packages = Level->GetLoadedExternalObjectPackages();
+            Packages.Add(Level->GetPackage());
+            if (bSaveAll)
+            {
+                TArray<UPackage*> More;
+                FEditorFileUtils::GetDirtyWorldPackages(More);   Packages.Append(More);
+                More.Reset();
+                FEditorFileUtils::GetDirtyContentPackages(More); Packages.Append(More);
+            }
+            TArray<UPackage*> Dirty;
+            for (UPackage* P : Packages) if (P && P->IsDirty()) Dirty.AddUnique(P);
+            return Dirty;
+        };
+        const int32 Changed = ToSave().Num();
+        TGuardValue<bool> Unattended(GIsRunningUnattendedScript, true);
+
         bool bSuccess = true;
         if (!Path.IsEmpty())
         {
@@ -121,10 +175,17 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (bSuccess && bSaveAll)
             bSuccess = FEditorFileUtils::SaveDirtyPackages(/*bPromptUserToSave=*/false, /*bSaveMapPackages=*/true, /*bSaveContentPackages=*/true);
 
+        World = GetEditorWorld();
+        const TArray<UPackage*> Left = ToSave();
+        if (Left.Num())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Not saved (is the file read-only or not checked out?): %s"), *MCPLevel::DirtyNames(Left))));
         if (!bSuccess) throw std::runtime_error("Save level failed");
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("level"), GetEditorWorld()->GetOutermost()->GetName());
         Data->SetBoolField(TEXT("saved_all"), bSaveAll);
+        Data->SetNumberField(TEXT("changed_packages_saved"), (double)Changed);
+        if (Changed == 0 && Path.IsEmpty())
+            Data->SetStringField(TEXT("note"), TEXT("Nothing was marked as changed, so no file was written"));
         return SuccessWithData(Data);
     }));
 
@@ -140,25 +201,10 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const bool bDiscard = GetBool(Params, TEXT("discard_unsaved"), false);
         const bool bSaveCurrent = GetBool(Params, TEXT("save_current"), false);
 
-        // Never let a "Save changes?" dialog block the editor: decide up front.
-        TArray<UPackage*> Dirty;
-        FEditorFileUtils::GetDirtyWorldPackages(Dirty);
-        if (Dirty.Num() > 0)
-        {
-            if (bSaveCurrent)
-            {
-                if (!FEditorFileUtils::SaveDirtyPackages(false, true, false))
-                    throw std::runtime_error("Saving the current level failed (an untitled level needs save_level with a path first)");
-            }
-            else if (bDiscard)
-            {
-                for (UPackage* P : Dirty) if (P) P->SetDirtyFlag(false);
-            }
-            else
-            {
-                throw std::runtime_error("The current level has unsaved changes. Call save_level first, or pass save_current=true or discard_unsaved=true.");
-            }
-        }
+        FString SavePackage = SavePath;
+        if (SavePackage.EndsWith(TEXT(".umap"))) SavePackage.LeftChopInline(5);
+        if (!SavePackage.IsEmpty() && !FPackageName::IsValidLongPackageName(SavePackage))
+            throw std::runtime_error("path must be like /Game/Maps/MyLevel");
 
         static const TMap<FString, FString> Templates = {
             { TEXT("default"),   TEXT("/Engine/Maps/Templates/Template_Default") },
@@ -168,8 +214,10 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         };
         const FString Key = Template.ToLower().Replace(TEXT(" "), TEXT(""));
         bool bSuccess = false;
+        TArray<TWeakObjectPtr<UPackage>> Dropped;
         if (Key == TEXT("empty") || Key.IsEmpty())
         {
+            Dropped = MCPLevel::LeaveLevel(bSaveCurrent, bDiscard);
             bSuccess = GEditor->NewMap(false) != nullptr;
         }
         else
@@ -179,17 +227,17 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (!FPackageName::IsValidLongPackageName(PackageName) || !FPackageName::DoesPackageExist(PackageName))
                 throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Unknown level template '%s' (use Default, Empty, OpenWorld, TimeOfDay or a map package path)"), *Template)));
             const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetMapPackageExtension());
+            Dropped = MCPLevel::LeaveLevel(bSaveCurrent, bDiscard);
             bSuccess = FEditorFileUtils::LoadMap(Filename, /*bLoadAsTemplate=*/true, /*bShowProgress=*/false);
         }
+        if (!bSuccess) MCPLevel::KeepChanges(Dropped);
         if (!bSuccess) throw std::runtime_error("new_level failed");
 
         UWorld* World = GetEditorWorld();
         if (!SavePath.IsEmpty())
         {
-            FString P = SavePath;
-            if (P.EndsWith(TEXT(".umap"))) P.LeftChopInline(5);
-            if (!FPackageName::IsValidLongPackageName(P)) throw std::runtime_error("path must be like /Game/Maps/MyLevel");
-            if (!FEditorFileUtils::SaveMap(World, FPackageName::LongPackageNameToFilename(P, FPackageName::GetMapPackageExtension())))
+            TGuardValue<bool> Unattended(GIsRunningUnattendedScript, true);
+            if (!FEditorFileUtils::SaveMap(World, FPackageName::LongPackageNameToFilename(SavePackage, FPackageName::GetMapPackageExtension())))
                 throw std::runtime_error("Level created but saving it to path failed");
             World = GetEditorWorld();
         }
