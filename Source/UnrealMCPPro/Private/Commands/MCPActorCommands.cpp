@@ -172,7 +172,7 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!NewActor->GetRootComponent())
             Data->SetStringField(TEXT("note"), TEXT("This class has no root component, so the actor has no position"));
         if (NewActor->IsA<AVolume>())
-            Data->SetStringField(TEXT("size"), NewActor->GetComponentsBoundingBox(true).GetSize().ToCompactString());
+            Data->SetStringField(TEXT("size"), Text(NewActor->GetComponentsBoundingBox(true).GetSize()));
         const FString MaterialPath = GetStr(Params, TEXT("material"));
         if (!MaterialPath.IsEmpty())
         {

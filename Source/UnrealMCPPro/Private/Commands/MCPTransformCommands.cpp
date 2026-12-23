@@ -80,9 +80,9 @@ void FMCPTransformCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         const FTransform Now = Actor->GetActorTransform();
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("location"), Now.GetLocation().ToCompactString());
-        Data->SetStringField(TEXT("rotation"), Now.Rotator().ToCompactString());
-        Data->SetStringField(TEXT("scale"),    Now.GetScale3D().ToCompactString());
+        Data->SetStringField(TEXT("location"), Text(Now.GetLocation()));
+        Data->SetStringField(TEXT("rotation"), Text(Now.Rotator()));
+        Data->SetStringField(TEXT("scale"),    Text(Now.GetScale3D()));
         return SuccessWithData(Data);
     }));
 

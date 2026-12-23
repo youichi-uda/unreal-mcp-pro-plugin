@@ -117,7 +117,7 @@ void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("actor_label"), PPV->GetActorLabel());
         Data->SetStringField(TEXT("actor_path"),  PPV->GetPathName());
         Data->SetBoolField  (TEXT("unbound"),     bInfiniteExtent);
-        Data->SetStringField(TEXT("size"),        PPV->GetComponentsBoundingBox(true).GetSize().ToCompactString());
+        Data->SetStringField(TEXT("size"),        Text(PPV->GetComponentsBoundingBox(true).GetSize()));
         Data->SetNumberField(TEXT("blend_weight"), BlendWeight);
         return SuccessWithData(Data);
     }));

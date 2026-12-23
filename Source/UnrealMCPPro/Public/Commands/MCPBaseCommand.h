@@ -145,6 +145,10 @@ protected:
         }
     }
 
+    // "1,2,3", the form that the tools take
+    static FString Text(const FVector& V)  { return FString::Printf(TEXT("%.3f,%.3f,%.3f"), V.X, V.Y, V.Z); }
+    static FString Text(const FRotator& R) { return FString::Printf(TEXT("%.3f,%.3f,%.3f"), R.Pitch, R.Yaw, R.Roll); }
+
     // Param helpers (delegating to MCPTypeParser)
     static FString GetStr(const TSharedPtr<FJsonObject>& P, const FString& Key, const FString& Default = TEXT(""))
     {
