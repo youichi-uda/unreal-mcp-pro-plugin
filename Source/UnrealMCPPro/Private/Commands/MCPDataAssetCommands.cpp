@@ -41,7 +41,10 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         {
             RowStruct = FindObject<UScriptStruct>(nullptr, *RowStructPath);
             if (!RowStruct)
-                RowStruct = LoadObject<UScriptStruct>(nullptr, *RowStructPath);
+                RowStruct = LoadObject<UScriptStruct>(nullptr, *RowStructPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+            if (!RowStruct)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                    TEXT("Row struct not found: %s. Use /Script/Module.Struct (without the F) or the path of a struct asset. Nothing was created"), *RowStructPath)));
         }
 
         UDataTableFactory* Factory = NewObject<UDataTableFactory>();
