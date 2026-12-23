@@ -15,6 +15,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "WidgetBlueprint.h"
+#include "WidgetBlueprintFactory.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "UObject/FieldPath.h"
 #include "Components/PanelWidget.h"
@@ -32,19 +33,12 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
-        // Find WidgetBlueprint factory
-        UFactory* WBFactory = nullptr;
-        for (UFactory* Factory : AssetTools.GetNewAssetFactories())
-        {
-            // Exact class: subclasses (e.g. Editor Utility Widget) have their own factories
-            if (Factory && Factory->GetSupportedClass() == UWidgetBlueprint::StaticClass())
-            {
-                WBFactory = Factory;
-                break;
-            }
-        }
+        UClass* ParentClass = MCPPropertyUtils::RequireClass(GetStr(Params, TEXT("parent_class"), TEXT("UserWidget")), UUserWidget::StaticClass());
+        // The factory asks the same and answers with a dialog
+        if (!FKismetEditorUtilities::CanCreateBlueprintOfClass(ParentClass))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("A Widget Blueprint cannot be based on %s"), *ParentClass->GetName())));
+        UWidgetBlueprintFactory* WBFactory = NewObject<UWidgetBlueprintFactory>();
+        WBFactory->ParentClass = ParentClass;
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateWidgetBP", "MCP Create Widget Blueprint"));
         UObject* NewAsset = MCPPropertyUtils::CreateAsset(UWidgetBlueprint::StaticClass(), AssetName, AssetPath, WBFactory);
@@ -54,6 +48,8 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset_name"), AssetName);
         Data->SetStringField(TEXT("asset_path"), NewAsset->GetPathName());
+        if (const UBlueprint* BP = Cast<UBlueprint>(NewAsset))
+            Data->SetStringField(TEXT("parent_class"), GetPathNameSafe(BP->ParentClass));
         return SuccessWithData(Data);
     }));
 
