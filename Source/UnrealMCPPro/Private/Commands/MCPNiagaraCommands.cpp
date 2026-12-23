@@ -180,7 +180,6 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     {
         const FString ActorLabel  = GetStr(Params, TEXT("label"), TEXT(""));
         const FString ParamName   = GetStr(Params, TEXT("parameter_name"), TEXT(""));
-        const float   FloatVal    = GetFloat(Params, TEXT("value"), 0.f);
 
         if (ActorLabel.IsEmpty())  throw std::runtime_error("label is required");
         if (ParamName.IsEmpty())   throw std::runtime_error("parameter_name is required");
@@ -190,24 +189,65 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UNiagaraComponent* NC = Actor->FindComponentByClass<UNiagaraComponent>();
         if (!NC) throw std::runtime_error("Actor has no NiagaraComponent");
 
+        // The component takes any name and type without a word, and one that the system does not have changes nothing
+        UNiagaraSystem* System = NC->GetAsset();
+        if (!System) throw std::runtime_error("The NiagaraComponent has no system");
+        FString Wanted = ParamName;
+        Wanted.RemoveFromStart(TEXT("User."));
+        TArray<FNiagaraVariable> Vars;
+        System->GetExposedParameters().GetUserParameters(Vars);
+        const FNiagaraVariable* Var = nullptr;
+        TArray<FString> Known;
+        for (const FNiagaraVariable& V : Vars)
+        {
+            FString Name = V.GetName().ToString();
+            Name.RemoveFromStart(TEXT("User."));
+            Known.Add(FString::Printf(TEXT("%s (%s)"), *Name, *V.GetType().GetName()));
+            if (Name.Equals(Wanted, ESearchCase::IgnoreCase)) { Var = &V; Wanted = Name; }
+        }
+        if (!Var)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no user parameter '%s'. It has: %s. Nothing was changed"),
+                *System->GetName(), *ParamName, Known.Num() ? *FString::Join(Known, TEXT(", ")).Left(2000) : TEXT("none"))));
+
+        const FNiagaraTypeDefinition Type = Var->GetType();
+        const bool bValue = HasParam(Params, TEXT("value"));
+        const bool bR = HasParam(Params, TEXT("r")), bG = HasParam(Params, TEXT("g")), bB = HasParam(Params, TEXT("b")), bA = HasParam(Params, TEXT("a"));
+        const float R = GetFloat(Params, TEXT("r")), G = GetFloat(Params, TEXT("g")), B = GetFloat(Params, TEXT("b"));
+        const bool bNumber = Type == FNiagaraTypeDefinition::GetFloatDef() || Type == FNiagaraTypeDefinition::GetIntDef() || Type == FNiagaraTypeDefinition::GetBoolDef();
+        const bool bVec2   = Type == FNiagaraTypeDefinition::GetVec2Def();
+        const bool bVec3   = Type == FNiagaraTypeDefinition::GetVec3Def() || Type == FNiagaraTypeDefinition::GetPositionDef();
+        const bool bVec4   = Type == FNiagaraTypeDefinition::GetVec4Def();
+        const bool bColor  = Type == FNiagaraTypeDefinition::GetColorDef();
+        FString Needs;
+        if (bNumber)     { if (!bValue || bR || bG || bB || bA)  Needs = TEXT("value"); }
+        else if (bVec2)  { if (bValue || !bR || !bG || bB || bA) Needs = TEXT("r and g (x and y)"); }
+        else if (bVec3)  { if (bValue || !bR || !bG || !bB || bA) Needs = TEXT("r, g and b (x, y and z)"); }
+        else if (bVec4)  { if (bValue || !bR || !bG || !bB || !bA) Needs = TEXT("r, g, b and a (x, y, z and w)"); }
+        else if (bColor) { if (bValue || !bR || !bG || !bB)      Needs = TEXT("r, g and b, and a if it is not 1"); }
+        else throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is of the type %s, which this tool cannot set"), *Wanted, *Type.GetName())));
+        if (!Needs.IsEmpty())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is of the type %s and needs %s. Nothing was changed"), *Wanted, *Type.GetName(), *Needs)));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetNiagaraParam", "MCP Set Niagara Parameter"));
         NC->Modify();
+        const FName Name(*Wanted);
+        const float Value = GetFloat(Params, TEXT("value")), A = GetFloat(Params, TEXT("a"), 1.f);
+        FString Now;
+        if      (Type == FNiagaraTypeDefinition::GetFloatDef()) { NC->SetVariableFloat(Name, Value); Now = FString::SanitizeFloat(Value); }
+        else if (Type == FNiagaraTypeDefinition::GetIntDef())   { NC->SetVariableInt(Name, FMath::RoundToInt32(Value)); Now = FString::FromInt(FMath::RoundToInt32(Value)); }
+        else if (Type == FNiagaraTypeDefinition::GetBoolDef())  { NC->SetVariableBool(Name, Value != 0.f); Now = Value != 0.f ? TEXT("true") : TEXT("false"); }
+        else if (bVec2)  { NC->SetVariableVec2(Name, FVector2D(R, G)); Now = FVector2D(R, G).ToString(); }
+        else if (bVec4)  { NC->SetVariableVec4(Name, FVector4(R, G, B, A)); Now = FVector4(R, G, B, A).ToString(); }
+        else if (bColor) { NC->SetVariableLinearColor(Name, FLinearColor(R, G, B, A)); Now = FLinearColor(R, G, B, A).ToString(); }
+        else if (Type == FNiagaraTypeDefinition::GetPositionDef()) { NC->SetVariablePosition(Name, FVector(R, G, B)); Now = FVector(R, G, B).ToString(); }
+        else             { NC->SetVariableVec3(Name, FVector(R, G, B)); Now = FVector(R, G, B).ToString(); }
+        Actor->MarkPackageDirty();
 
-        // Try as float first; also support vector if r/g/b supplied
-        if (HasParam(Params, TEXT("r")) || HasParam(Params, TEXT("g")) || HasParam(Params, TEXT("b")))
-        {
-            FVector Vec(
-                GetFloat(Params, TEXT("r"), 0.f),
-                GetFloat(Params, TEXT("g"), 0.f),
-                GetFloat(Params, TEXT("b"), 0.f));
-            NC->SetVariableVec3(FName(*ParamName), Vec);
-        }
-        else
-        {
-            NC->SetVariableFloat(FName(*ParamName), FloatVal);
-        }
-
-        return Success(FString::Printf(TEXT("Parameter '%s' set on Niagara component of '%s'"), *ParamName, *ActorLabel));
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("parameter"), Wanted);
+        Data->SetStringField(TEXT("type"),      Type.GetName());
+        Data->SetStringField(TEXT("value"),     Now);
+        return SuccessWithData(Data);
     }));
 
     // activate_niagara
