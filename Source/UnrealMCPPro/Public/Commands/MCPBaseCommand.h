@@ -45,8 +45,7 @@ protected:
     static UWorld* GetReadWorld(const TSharedPtr<FJsonObject>& Params)
     {
         UWorld* Editor = GetEditorWorld();
-        UWorld* Game = nullptr;
-        if (GEditor && GEditor->PlayWorld) Game = GEditor->PlayWorld;
+        UWorld* Game = GEditor ? ToRawPtr(GEditor->PlayWorld) : nullptr;
         const FString Want = Params.IsValid() ? GetStr(Params, TEXT("world")) : FString();
         UWorld* World = Game ? Game : Editor;
         if (Want == TEXT("editor")) World = Editor;
@@ -63,9 +62,9 @@ protected:
     /** Says in the answer which world it is about. */
     static TSharedPtr<FJsonObject> MarkWorld(TSharedPtr<FJsonObject> Data, const UWorld* World)
     {
-        const bool bPlaying = GEditor && GEditor->PlayWorld != nullptr;
-        Data->SetStringField(TEXT("world"), bPlaying && World == GEditor->PlayWorld ? TEXT("pie") : TEXT("editor"));
-        Data->SetBoolField(TEXT("pie_active"), bPlaying);
+        const UWorld* Game = GEditor ? ToRawPtr(GEditor->PlayWorld) : nullptr;
+        Data->SetStringField(TEXT("world"), Game && World == Game ? TEXT("pie") : TEXT("editor"));
+        Data->SetBoolField(TEXT("pie_active"), Game != nullptr);
         return Data;
     }
 
