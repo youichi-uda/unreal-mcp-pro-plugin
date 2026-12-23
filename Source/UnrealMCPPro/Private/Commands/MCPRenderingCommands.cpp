@@ -250,8 +250,6 @@ void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
         ThrowIfPIE();
-        UWorld* World = GetEditorWorld();
-
         const FString ActorLabel = GetStr(Params, TEXT("label"), TEXT(""));
         if (ActorLabel.IsEmpty())
         {

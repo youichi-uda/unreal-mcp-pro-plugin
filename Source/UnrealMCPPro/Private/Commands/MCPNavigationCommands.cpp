@@ -43,10 +43,8 @@ void FMCPNavigationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             TSharedPtr<FJsonObject> NM = MakeShared<FJsonObject>();
             NM->SetStringField(TEXT("label"), NavMesh->GetActorLabel());
             NM->SetNumberField(TEXT("tile_size_uu"), NavMesh->TileSizeUU);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-            NM->SetNumberField(TEXT("cell_size"),    NavMesh->CellSize);
-            NM->SetNumberField(TEXT("cell_height"),  NavMesh->CellHeight);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+            NM->SetNumberField(TEXT("cell_size"),    NavMesh->GetCellSize(ENavigationDataResolution::Default));
+            NM->SetNumberField(TEXT("cell_height"),  NavMesh->GetCellHeight(ENavigationDataResolution::Default));
             NavMeshArr.Add(MakeShared<FJsonValueObject>(NM));
         }
         Data->SetArrayField (TEXT("nav_meshes"), NavMeshArr);
@@ -71,19 +69,23 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         if (!NavMesh)
             throw std::runtime_error("No RecastNavMesh found in the level. Add a NavMeshBoundsVolume to generate a navmesh.");
 
+        for (const TCHAR* Key : { TEXT("tile_size_uu"), TEXT("cell_size"), TEXT("cell_height"), TEXT("agent_max_step_height"), TEXT("agent_height"), TEXT("agent_radius") })
+            if (HasParam(Params, Key) && GetFloat(Params, Key, 0.f) <= 0.f)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s must be greater than 0. Nothing was changed"), Key)));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetNavMesh", "MCP Set NavMesh Settings"));
         NavMesh->Modify();
 
         if (HasParam(Params, TEXT("tile_size_uu")))
             NavMesh->TileSizeUU = GetFloat(Params, TEXT("tile_size_uu"), 1000.f);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
+        // The build reads these per resolution; the members CellSize, CellHeight and AgentMaxStepHeight are not used any more
+        constexpr ENavigationDataResolution Resolution = ENavigationDataResolution::Default;
         if (HasParam(Params, TEXT("cell_size")))
-            NavMesh->CellSize = GetFloat(Params, TEXT("cell_size"), 19.f);
+            NavMesh->SetCellSize(Resolution, GetFloat(Params, TEXT("cell_size"), 19.f));
         if (HasParam(Params, TEXT("cell_height")))
-            NavMesh->CellHeight = GetFloat(Params, TEXT("cell_height"), 10.f);
+            NavMesh->SetCellHeight(Resolution, GetFloat(Params, TEXT("cell_height"), 10.f));
         if (HasParam(Params, TEXT("agent_max_step_height")))
-            NavMesh->AgentMaxStepHeight = GetFloat(Params, TEXT("agent_max_step_height"), 35.f);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+            NavMesh->SetAgentMaxStepHeight(Resolution, GetFloat(Params, TEXT("agent_max_step_height"), 35.f));
         if (HasParam(Params, TEXT("agent_height")))
             NavMesh->AgentHeight = GetFloat(Params, TEXT("agent_height"), 144.f);
         if (HasParam(Params, TEXT("agent_radius")))
@@ -98,12 +100,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("nav_mesh"),       NavMesh->GetActorLabel());
         Data->SetNumberField(TEXT("tile_size_uu"),   NavMesh->TileSizeUU);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-        Data->SetNumberField(TEXT("cell_size"),      NavMesh->CellSize);
-        Data->SetNumberField(TEXT("cell_height"),    NavMesh->CellHeight);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+        Data->SetNumberField(TEXT("cell_size"),      NavMesh->GetCellSize(Resolution));
+        Data->SetNumberField(TEXT("cell_height"),    NavMesh->GetCellHeight(Resolution));
+        Data->SetNumberField(TEXT("agent_max_step_height"), NavMesh->GetAgentMaxStepHeight(Resolution));
+        Data->SetNumberField(TEXT("agent_max_slope"), NavMesh->AgentMaxSlope);
         Data->SetNumberField(TEXT("agent_height"),   NavMesh->AgentHeight);
         Data->SetNumberField(TEXT("agent_radius"),   NavMesh->AgentRadius);
+        FString Note = TEXT("Call build_navigation to use the new settings.");
+        if (HasParam(Params, TEXT("agent_height")) || HasParam(Params, TEXT("agent_radius")))
+            Note += TEXT(" agent_height and agent_radius go back to the project's values when the level is opened again: change them in Project Settings > Navigation System > Supported Agents.");
+        Data->SetStringField(TEXT("note"), Note);
         return SuccessWithData(Data);
     }));
 
