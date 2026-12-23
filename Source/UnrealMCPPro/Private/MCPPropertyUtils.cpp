@@ -1,4 +1,5 @@
 #include "MCPPropertyUtils.h"
+#include "MCPTypeParser.h"
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -9,6 +10,8 @@
 #include "Factories/Factory.h"
 #include "JsonObjectConverter.h"
 #include "Misc/PackageName.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
 #include <stdexcept>
@@ -48,6 +51,114 @@ namespace MCPPropertyUtils
         return Out;
     }
 
+    /**
+     * Vectors, rotators and colors in the short forms "1,2,3", [1,2,3] and "#RRGGBB" as Unreal text "(X=1,Y=2,Z=3)",
+     * which is the only form that the engine reads. False if this is no such struct or the value has another form.
+     */
+    static bool ShortStructText(const FStructProperty* SP, const TSharedPtr<FJsonValue>& Value, FString& OutText)
+    {
+        const FString Struct = SP->Struct->GetName();
+        TArray<const TCHAR*> Names;
+        const bool bColor = Struct == TEXT("LinearColor") || Struct == TEXT("Color");
+        if (Struct == TEXT("Vector"))        Names = { TEXT("X"), TEXT("Y"), TEXT("Z") };
+        else if (Struct == TEXT("Vector2D")) Names = { TEXT("X"), TEXT("Y") };
+        else if (Struct == TEXT("Rotator"))  Names = { TEXT("Pitch"), TEXT("Yaw"), TEXT("Roll") };
+        else if (bColor)                     Names = { TEXT("R"), TEXT("G"), TEXT("B"), TEXT("A") };
+        else return false;
+
+        TArray<FString> Parts;
+        const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+        FString Str;
+        if (Value->TryGetArray(Arr) && Arr)
+        {
+            for (const TSharedPtr<FJsonValue>& V : *Arr)
+            {
+                FString Part;
+                if (!V.IsValid() || !V->TryGetString(Part)) return false;
+                Parts.Add(Part);
+            }
+        }
+        else if (Value->Type == EJson::String && Value->TryGetString(Str))
+        {
+            Str.TrimStartAndEndInline();
+            if (bColor && Str.StartsWith(TEXT("#")))
+            {
+                const FLinearColor Linear = MCPTypeParser::ParseColor(Str);
+                OutText = Struct == TEXT("Color") ? FColor::FromHex(Str).ToString() : Linear.ToString();
+                return true;
+            }
+            if (Str.StartsWith(TEXT("("))) return false;
+            Str.ParseIntoArray(Parts, TEXT(","), false);
+        }
+        if (Parts.Num() != Names.Num() && !(bColor && Parts.Num() == 3)) return false;
+
+        TArray<FString> Fields;
+        for (int32 i = 0; i < Parts.Num(); ++i)
+        {
+            double Num = 0;
+            if (!MCPTypeParser::ReadNumber(Parts[i], Num)) return false;
+            Fields.Add(FString(Names[i]) + TEXT("=") + Parts[i].TrimStartAndEnd());
+        }
+        if (bColor && Parts.Num() == 3) Fields.Add(Struct == TEXT("Color") ? TEXT("A=255") : TEXT("A=1"));
+        OutText = TEXT("(") + FString::Join(Fields, TEXT(",")) + TEXT(")");
+        return true;
+    }
+
+    /** Writes the value; may leave a part of it behind when it fails. */
+    static bool WriteValue(UObject* Obj, FProperty* Prop, void* ValuePtr, TSharedPtr<FJsonValue> Value, FText& OutReason)
+    {
+        const bool bIsTextLike = Prop->IsA<FStrProperty>() || Prop->IsA<FNameProperty>() || Prop->IsA<FTextProperty>();
+        const bool bScalar = Prop->IsA<FNumericProperty>() || Prop->IsA<FBoolProperty>() || Prop->IsA<FEnumProperty>();
+        const FStructProperty* SP = CastField<FStructProperty>(Prop);
+        FString Str;
+
+        // Many clients hand on arrays and objects as text
+        if (!bIsTextLike && Value->Type == EJson::String)
+        {
+            const FString Json = Value->AsString().TrimStartAndEnd();
+            if (Json.StartsWith(TEXT("[")) || Json.StartsWith(TEXT("{")))
+            {
+                TSharedPtr<FJsonValue> Parsed;
+                TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+                if (FJsonSerializer::Deserialize(Reader, Parsed) && Parsed.IsValid()) Value = Parsed;
+            }
+        }
+        if (Value->Type == EJson::Null)
+        {
+            if (!Prop->IsA<FObjectPropertyBase>()) return false;
+            Value = MakeShared<FJsonValueString>(TEXT("None"));
+        }
+        // The converter turns these into 0, false or an empty text
+        if ((bIsTextLike && !Prop->IsA<FTextProperty>()) || bScalar)
+            if (Value->Type == EJson::Array || Value->Type == EJson::Object) return false;
+
+        if (SP && ShortStructText(SP, Value, Str))
+            return Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None) != nullptr;
+
+        if (bIsTextLike || !Value->TryGetString(Str) || Value->Type != EJson::String)
+            return FJsonObjectConverter::JsonValueToUProperty(Value, Prop, ValuePtr, 0, 0, false, &OutReason);
+
+        Str.TrimStartAndEndInline();
+        if (bScalar)
+        {
+            FNumericProperty* Num = CastField<FNumericProperty>(Prop);
+            if (Num && Num->IsFloatingPoint())
+            {
+                double D = 0;
+                if (!MCPTypeParser::ReadNumber(Str, D)) return false;
+                Num->SetFloatingPointPropertyValue(ValuePtr, D);
+                return true;
+            }
+            // "3.5" for a whole number and "10 cm" are read as far as they go
+            const TCHAR* End = Str.IsEmpty() ? nullptr : Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None);
+            if (!End) return false;
+            if (Num && FChar::IsAlpha(Str[0])) return true;   // the name of an enum value
+            while (FChar::IsWhitespace(*End)) ++End;
+            return *End == 0;
+        }
+        return Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None) != nullptr;
+    }
+
     bool SetPropertyFromJson(UObject* Obj, const FString& Name, const TSharedPtr<FJsonValue>& Value, FString& OutError)
     {
         if (!Obj) { OutError = TEXT("null object"); return false; }
@@ -69,8 +180,6 @@ namespace MCPPropertyUtils
 #endif
         FProperty* const OuterProp = Prop;
         void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(Obj);
-        bool bOk = false;
-        FString Str;
         // Wrapper structs such as FValueOrBBKey_Float (BT node values in 5.5+): a plain number/bool/string
         // sets their DefaultValue member.
         if (FStructProperty* SP = CastField<FStructProperty>(Prop))
@@ -84,19 +193,31 @@ namespace MCPPropertyUtils
                 ValuePtr = Inner->ContainerPtrToValuePtr<void>(ValuePtr);
             }
         }
-        const bool bIsTextLike = Prop->IsA<FStrProperty>() || Prop->IsA<FNameProperty>() || Prop->IsA<FTextProperty>();
-        if (!bIsTextLike && Value->TryGetString(Str))
+        // A value that cannot be read must leave the old one: a wrong asset path clears the reference
+        void* Old = Prop->AllocateAndInitializeValue();
+        Prop->CopyCompleteValue(Old, ValuePtr);
+        FText Reason;
+        bool bOk = false;
+        try
         {
-            bOk = Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None) != nullptr;
-            if (!bOk) OutError = FString::Printf(TEXT("%s: could not parse '%s' as %s"), *Name, *Str, *Prop->GetCPPType());
+            bOk = WriteValue(Obj, Prop, ValuePtr, Value, Reason);
         }
-        else
+        catch (const std::exception& E)
         {
-            FText Reason;
-            bOk = FJsonObjectConverter::JsonValueToUProperty(Value, Prop, ValuePtr, 0, 0, false, &Reason);
-            if (!bOk) OutError = FString::Printf(TEXT("%s: %s"), *Name,
-                Reason.IsEmpty() ? *FString::Printf(TEXT("value does not fit %s"), *Prop->GetCPPType()) : *Reason.ToString());
+            Reason = FText::FromString(UTF8_TO_TCHAR(E.what()));
         }
+        if (!bOk)
+        {
+            Prop->CopyCompleteValue(ValuePtr, Old);
+            FString Given;
+            if (!Value->TryGetString(Given)) Given = TEXT("the value");
+            FString Hint;
+            if (const FObjectPropertyBase* OP = CastField<FObjectPropertyBase>(Prop))
+                Hint = FString::Printf(TEXT(" (no such %s)"), OP->PropertyClass ? *OP->PropertyClass->GetName() : TEXT("object"));
+            OutError = FString::Printf(TEXT("%s: could not read '%s' as %s%s%s. The old value was kept"), *Name, *Given.Left(200), *Prop->GetCPPType(), *Hint,
+                Reason.IsEmpty() ? TEXT("") : *(TEXT(": ") + Reason.ToString()));
+        }
+        Prop->DestroyAndFreeValue(Old);
 #if WITH_EDITOR
         FPropertyChangedEvent Event(OuterProp, EPropertyChangeType::ValueSet);
         Obj->PostEditChangeProperty(Event);

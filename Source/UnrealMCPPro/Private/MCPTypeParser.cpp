@@ -1,7 +1,35 @@
 #include "MCPTypeParser.h"
+#include <stdexcept>
 
 namespace MCPTypeParser
 {
+    [[noreturn]] static void CannotRead(const FString& Value, const TCHAR* As)
+    {
+        throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Cannot read '%s' as %s"), *Value, As)));
+    }
+
+    bool ReadNumber(const FString& Text, double& Out)
+    {
+        const FString S = Text.TrimStartAndEnd();
+        const TCHAR* C = *S;
+        if (*C == TEXT('+') || *C == TEXT('-')) ++C;
+        int32 Digits = 0;
+        while (FChar::IsDigit(*C)) { ++C; ++Digits; }
+        if (*C == TEXT('.')) { ++C; while (FChar::IsDigit(*C)) { ++C; ++Digits; } }
+        if (!Digits) return false;
+        if (*C == TEXT('e') || *C == TEXT('E'))
+        {
+            ++C;
+            if (*C == TEXT('+') || *C == TEXT('-')) ++C;
+            if (!FChar::IsDigit(*C)) return false;
+            while (FChar::IsDigit(*C)) ++C;
+        }
+        if (*C == TEXT('f') || *C == TEXT('F')) ++C;
+        if (*C) return false;
+        Out = FCString::Atod(*S);
+        return true;
+    }
+
     TArray<float> ExtractNumbers(const FString& Value)
     {
         FString Working = Value.TrimStartAndEnd();
@@ -18,14 +46,15 @@ namespace MCPTypeParser
         }
 
         TArray<FString> Parts;
-        Working.ParseIntoArray(Parts, TEXT(","));
+        Working.ParseIntoArray(Parts, TEXT(","), /*InCullEmpty=*/false);
+        if (Working.TrimStartAndEnd().IsEmpty()) return {};
 
         TArray<float> Numbers;
         for (const FString& Part : Parts)
         {
-            float Num;
-            if (LexTryParseString(Num, *Part.TrimStartAndEnd()))
-                Numbers.Add(Num);
+            double Num = 0;
+            if (!ReadNumber(Part, Num)) CannotRead(Value, TEXT("numbers with commas between them"));
+            Numbers.Add((float)Num);
         }
         return Numbers;
     }
@@ -33,22 +62,14 @@ namespace MCPTypeParser
     FVector ParseVector(const FString& Value)
     {
         TArray<float> Nums = ExtractNumbers(Value);
-        if (Nums.Num() < 3)
-        {
-            UE_LOG(LogTemp, Warning, TEXT("[MCP] Cannot parse FVector from '%s', expected 3 numbers"), *Value);
-            return FVector::ZeroVector;
-        }
+        if (Nums.Num() != 3) CannotRead(Value, TEXT("x,y,z"));
         return FVector(Nums[0], Nums[1], Nums[2]);
     }
 
     FRotator ParseRotator(const FString& Value)
     {
         TArray<float> Nums = ExtractNumbers(Value);
-        if (Nums.Num() < 3)
-        {
-            UE_LOG(LogTemp, Warning, TEXT("[MCP] Cannot parse FRotator from '%s', expected 3 numbers"), *Value);
-            return FRotator::ZeroRotator;
-        }
+        if (Nums.Num() != 3) CannotRead(Value, TEXT("pitch,yaw,roll"));
         return FRotator(Nums[0], Nums[1], Nums[2]);
     }
 
@@ -59,28 +80,26 @@ namespace MCPTypeParser
         // Hex color
         if (Working.StartsWith(TEXT("#")))
         {
+            const FString Hex = Working.Mid(1);
+            for (const TCHAR Ch : Hex) if (!FChar::IsHexDigit(Ch)) CannotRead(Value, TEXT("#RRGGBB"));
+            if (Hex.Len() != 6 && Hex.Len() != 8) CannotRead(Value, TEXT("#RRGGBB"));
             FColor Color = FColor::FromHex(Working);
             return FLinearColor(Color);
         }
 
         TArray<float> Nums = ExtractNumbers(Working);
-        if (Nums.Num() >= 4)
+        if (Nums.Num() == 4)
             return FLinearColor(Nums[0], Nums[1], Nums[2], Nums[3]);
-        if (Nums.Num() >= 3)
+        if (Nums.Num() == 3)
             return FLinearColor(Nums[0], Nums[1], Nums[2], 1.0f);
 
-        UE_LOG(LogTemp, Warning, TEXT("[MCP] Cannot parse FLinearColor from '%s'"), *Value);
-        return FLinearColor::White;
+        CannotRead(Value, TEXT("r,g,b[,a] or #RRGGBB"));
     }
 
     FVector2D ParseVector2D(const FString& Value)
     {
         TArray<float> Nums = ExtractNumbers(Value);
-        if (Nums.Num() < 2)
-        {
-            UE_LOG(LogTemp, Warning, TEXT("[MCP] Cannot parse FVector2D from '%s', expected 2 numbers"), *Value);
-            return FVector2D::ZeroVector;
-        }
+        if (Nums.Num() != 2) CannotRead(Value, TEXT("x,y"));
         return FVector2D(Nums[0], Nums[1]);
     }
 
