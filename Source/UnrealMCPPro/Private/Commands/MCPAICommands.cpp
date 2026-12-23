@@ -13,6 +13,9 @@
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Int.h"
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Object.h"
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Vector.h"
+#include "BehaviorTree/Blackboard/BlackboardKeyType_String.h"
+#include "BehaviorTree/Blackboard/BlackboardKeyType_Enum.h"
+#include "BehaviorTree/Blackboard/BlackboardKeyType_Class.h"
 #include "EnvironmentQuery/EnvQuery.h"
 #include "AssetToolsModule.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -324,16 +327,24 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!BB)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Blackboard not found: %s"), *BBPath)));
 
-        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetBBKey", "MCP Set Blackboard Key"));
-        BB->Modify();
+        auto TypeName = [](const UBlackboardKeyType* Type)
+        {
+            FString Name = Type ? Type->GetClass()->GetName() : TEXT("None");
+            Name.RemoveFromStart(TEXT("BlackboardKeyType_"));
+            return Name;
+        };
 
         // Check if key already exists
         for (const FBlackboardEntry& Entry : BB->Keys)
         {
-            if (Entry.EntryName.ToString() == KeyName)
+            if (Entry.EntryName == FName(*KeyName))
             {
+                const FString Is = TypeName(Entry.KeyType);
+                if (!Is.Equals(KeyType, ESearchCase::IgnoreCase))
+                    throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The key '%s' exists and is a %s, not a %s. Nothing was changed"), *KeyName, *Is, *KeyType)));
                 TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
                 Data->SetStringField(TEXT("key_name"), KeyName);
+                Data->SetStringField(TEXT("key_type"), Is);
                 Data->SetBoolField(TEXT("already_existed"), true);
                 return SuccessWithData(Data);
             }
@@ -343,6 +354,29 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         FBlackboardEntry NewEntry;
         NewEntry.EntryName = FName(*KeyName);
 
+        // Read before anything is made
+        const FString EnumName  = GetStr(Params, TEXT("enum"));
+        const FString BaseClass = GetStr(Params, TEXT("base_class"));
+        UEnum* Enum = nullptr;
+        if (KeyType == TEXT("Enum"))
+        {
+            if (EnumName.IsEmpty()) throw std::runtime_error("An Enum key needs enum: the path of an enum asset or /Script/Module.EnumName. Nothing was changed");
+            Enum = EnumName.StartsWith(TEXT("/"))
+                ? LoadObject<UEnum>(nullptr, *EnumName, nullptr, LOAD_NoWarn | LOAD_Quiet)
+                : FindFirstObject<UEnum>(*EnumName, EFindFirstObjectOptions::NativeFirst);
+            if (!Enum) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Enum not found: %s. Nothing was changed"), *EnumName)));
+        }
+        else if (!EnumName.IsEmpty()) throw std::runtime_error("enum is only for a key of the type Enum. Nothing was changed");
+        UClass* Base = nullptr;
+        if (!BaseClass.IsEmpty())
+        {
+            if (KeyType != TEXT("Object") && KeyType != TEXT("Class")) throw std::runtime_error("base_class is only for a key of the type Object or Class. Nothing was changed");
+            Base = MCPPropertyUtils::RequireClass(BaseClass, UObject::StaticClass());
+        }
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetBBKey", "MCP Set Blackboard Key"));
+        BB->Modify();
+
         if (KeyType == TEXT("Bool"))
             NewEntry.KeyType = NewObject<UBlackboardKeyType_Bool>(BB);
         else if (KeyType == TEXT("Int"))
@@ -351,17 +385,38 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
             NewEntry.KeyType = NewObject<UBlackboardKeyType_Float>(BB);
         else if (KeyType == TEXT("Vector"))
             NewEntry.KeyType = NewObject<UBlackboardKeyType_Vector>(BB);
+        else if (KeyType == TEXT("String"))
+            NewEntry.KeyType = NewObject<UBlackboardKeyType_String>(BB);
         else if (KeyType == TEXT("Object"))
-            NewEntry.KeyType = NewObject<UBlackboardKeyType_Object>(BB);
+        {
+            UBlackboardKeyType_Object* Key = NewObject<UBlackboardKeyType_Object>(BB);
+            if (Base) Key->BaseClass = Base;
+            NewEntry.KeyType = Key;
+        }
+        else if (KeyType == TEXT("Class"))
+        {
+            UBlackboardKeyType_Class* Key = NewObject<UBlackboardKeyType_Class>(BB);
+            if (Base) Key->BaseClass = Base;
+            NewEntry.KeyType = Key;
+        }
+        else if (KeyType == TEXT("Enum"))
+        {
+            UBlackboardKeyType_Enum* Key = NewObject<UBlackboardKeyType_Enum>(BB);
+            Key->EnumType = Enum;
+            NewEntry.KeyType = Key;
+        }
         else
-            NewEntry.KeyType = NewObject<UBlackboardKeyType_Float>(BB); // default
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Unknown key_type '%s'. Valid: Bool, Int, Float, String, Vector, Object, Enum, Class"), *KeyType)));
 
         BB->Keys.Add(NewEntry);
         BB->MarkPackageDirty();
+        BB->PropagateKeyChangesToDerivedBlackboardAssets();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("key_name"),       KeyName);
-        Data->SetStringField(TEXT("key_type"),       KeyType);
+        Data->SetStringField(TEXT("key_type"),       TypeName(NewEntry.KeyType));
+        if (Enum) Data->SetStringField(TEXT("enum"), Enum->GetPathName());
+        if (Base) Data->SetStringField(TEXT("base_class"), Base->GetPathName());
         Data->SetStringField(TEXT("blackboard_path"), BBPath);
         return SuccessWithData(Data);
     }));
