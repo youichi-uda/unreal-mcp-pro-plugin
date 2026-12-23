@@ -282,6 +282,7 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("class"),    Actor->GetClass()->GetName());
         Data->SetStringField(TEXT("path"),     Actor->GetPathName());
         Data->SetBoolField  (TEXT("hidden"),   Actor->IsHidden());
+        Data->SetBoolField  (TEXT("hidden_in_editor"), Actor->IsTemporarilyHiddenInEditor(true));
         Data->SetBoolField  (TEXT("selected"), Actor->IsSelected());
 
         const FTransform T = Actor->GetActorTransform();
@@ -445,8 +446,19 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetActorVisibility", "MCP Set Actor Visibility"));
         Actor->Modify();
         Actor->SetIsTemporarilyHiddenInEditor(bHidden);
+        const bool bInGame = GetBool(Params, TEXT("in_game"), false);
+        if (bInGame)
+        {
+            Actor->SetActorHiddenInGame(bHidden);
+            Actor->MarkPackageDirty();
+        }
 
-        return Success();
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetBoolField(TEXT("hidden_in_editor"), Actor->IsTemporarilyHiddenInEditor(true));
+        Data->SetBoolField(TEXT("hidden_in_game"),   Actor->IsHidden());
+        if (!bInGame)
+            Data->SetStringField(TEXT("note"), TEXT("Only the editor viewport changed, for this session. Pass in_game=true to change the game too"));
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
