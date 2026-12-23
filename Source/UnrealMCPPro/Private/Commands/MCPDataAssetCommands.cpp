@@ -183,20 +183,12 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
 
-        // Resolve data asset class
-        UClass* DAClass = nullptr;
-        if (DataAssetClass == TEXT("PrimaryDataAsset"))
-            DAClass = UPrimaryDataAsset::StaticClass();
-        else if (DataAssetClass == TEXT("DataAsset"))
-            DAClass = UDataAsset::StaticClass();
-        else
-        {
-            DAClass = FindObject<UClass>(nullptr, *DataAssetClass);
-            if (!DAClass) DAClass = LoadObject<UClass>(nullptr, *DataAssetClass);
-            if (!DAClass || !DAClass->IsChildOf(UDataAsset::StaticClass()))
-                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
-                    TEXT("Unknown or invalid data asset class: %s"), *DataAssetClass)));
-        }
+        // An asset of an abstract class is empty after saving, and so is not saved at all
+        UClass* DAClass = MCPPropertyUtils::RequireClass(DataAssetClass, UDataAsset::StaticClass());
+        if (DAClass->HasAnyClassFlags(CLASS_Abstract))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("%s is abstract, so an asset of it cannot be saved. Pass a class derived from it: a C++ class (/Script/Module.Class) or a Blueprint based on PrimaryDataAsset"),
+                *DAClass->GetName())));
 
         UDataAssetFactory* Factory = NewObject<UDataAssetFactory>();
         Factory->DataAssetClass = DAClass;
@@ -209,7 +201,7 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("asset_name"),  AssetName);
         Data->SetStringField(TEXT("asset_path"),  NewAsset->GetPathName());
-        Data->SetStringField(TEXT("asset_class"), DataAssetClass);
+        Data->SetStringField(TEXT("asset_class"), NewAsset->GetClass()->GetPathName());
         return SuccessWithData(Data);
     }));
 
