@@ -120,6 +120,7 @@ namespace MCPBPGraph
             PO->SetStringField(TEXT("type"), Type);
             if (!P->DefaultValue.IsEmpty()) PO->SetStringField(TEXT("default"), P->DefaultValue);
             if (P->DefaultObject) PO->SetStringField(TEXT("default"), P->DefaultObject->GetPathName());
+            if (!P->DefaultTextValue.IsEmpty()) PO->SetStringField(TEXT("default"), P->DefaultTextValue.ToString());
             TArray<TSharedPtr<FJsonValue>> Links;
             for (UEdGraphPin* L : P->LinkedTo)
                 if (L && L->GetOwningNode()) Links.Add(MakeShared<FJsonValueString>(NodeId(L->GetOwningNode()) + TEXT(".") + L->PinName.ToString()));
@@ -148,19 +149,37 @@ namespace MCPBPGraph
             else { Errors.Add(FString::Printf(TEXT("pin '%s': use a string, number or bool"), *Key)); continue; }
 
             if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class
-                || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject)
+                || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftClass)
             {
-                UObject* Obj = LoadObject<UObject>(nullptr, *Str);
-                if (!Obj) { Errors.Add(FString::Printf(TEXT("pin '%s': asset not found %s"), *Key, *Str)); continue; }
+                UObject* Obj = nullptr;
+                if (!Str.IsEmpty() && Str != TEXT("None"))
+                {
+                    Obj = LoadObject<UObject>(nullptr, *Str);
+                    if (!Obj) { Errors.Add(FString::Printf(TEXT("pin '%s': asset not found %s"), *Key, *Str)); continue; }
+                    // A class pin takes the class, not the Blueprint that makes it
+                    const bool bClassPin = Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftClass;
+                    if (UBlueprint* AsBP = bClassPin ? Cast<UBlueprint>(Obj) : nullptr) Obj = AsBP->GeneratedClass;
+                }
+                // The schema drops a value it does not accept without a word: ask it first
+                const bool bSoft = Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftClass;
+                const FString Why = bSoft ? K2->IsPinDefaultValid(Pin, Obj ? Obj->GetPathName() : FString(), nullptr, FText::GetEmpty())
+                                          : K2->IsPinDefaultValid(Pin, FString(), Obj, FText::GetEmpty());
+                if (!Why.IsEmpty()) { Errors.Add(FString::Printf(TEXT("pin '%s': %s"), *Key, *Why)); continue; }
                 K2->TrySetDefaultObject(*Pin, Obj);
+            }
+            else if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Text)
+            {
+                K2->TrySetDefaultText(*Pin, FText::FromString(Str));
             }
             else
             {
+                const FString Why = K2->IsPinDefaultValid(Pin, Str, nullptr, FText::GetEmpty());
+                if (!Why.IsEmpty()) { Errors.Add(FString::Printf(TEXT("pin '%s': '%s' is not accepted: %s"), *Key, *Str, *Why)); continue; }
                 K2->TrySetDefaultValue(*Pin, Str);
             }
         }
         if (Errors.Num())
-            throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Node added but pin values failed: ") + FString::Join(Errors, TEXT("; ")))));
+            throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Pin values not set: ") + FString::Join(Errors, TEXT("; ")))));
     }
 
     /** Function by "Class.Function" or bare name; searches self, the target component class and common libraries. */
