@@ -202,26 +202,27 @@ void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString MapPath = GetStr(Params, TEXT("map"), TEXT(""));
         if (MapPath.IsEmpty()) throw std::runtime_error("map is required");
 
-        // Load the functional test map
+        // LoadMap() with a path throws away unsaved changes without asking
+        TArray<UPackage*> Dirty;
+        FEditorFileUtils::GetDirtyWorldPackages(Dirty);
+        if (Dirty.Num() > 0)
+            throw std::runtime_error("The current level has unsaved changes. Call save_level first, or load_level with save_current=true or discard_unsaved=true.");
+
         const bool bLoaded = FEditorFileUtils::LoadMap(MapPath, false, true);
         if (!bLoaded)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load map: %s"), *MapPath)));
 
         if (!GEditor) throw std::runtime_error("GEditor not available");
 
-        // Start PIE so the AFunctionalTestingManager actors in the map run their tests
         FRequestPlaySessionParams PIEParams;
         PIEParams.WorldType = EPlaySessionWorldType::PlayInEditor;
         GEditor->RequestPlaySession(PIEParams);
-
-        GLastTestRunName = MapPath;
-        GLastTestExecInfo = FAutomationTestExecutionInfo();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("map"),    MapPath);
         Data->SetBoolField  (TEXT("started"), true);
         Data->SetStringField(TEXT("note"),
-            TEXT("PIE started for functional test. Use stop_pie after tests complete, then get_test_results."));
+            TEXT("Only Play In Editor was started. Functional tests in the map do not start by themselves, and get_test_results does not know their results. Use run_automation_test with the test's name from list_automation_tests (Project.Functional Tests...)."));
         return SuccessWithData(Data);
     }));
 }
