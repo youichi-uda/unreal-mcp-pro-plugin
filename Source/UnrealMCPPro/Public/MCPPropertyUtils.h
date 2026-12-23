@@ -32,6 +32,14 @@ namespace MCPPropertyUtils
     bool HasErrors(const TSharedPtr<FJsonObject>& ApplyResult);
     FString ErrorsToString(const TSharedPtr<FJsonObject>& ApplyResult);
 
+    /**
+     * As SetPropertyFromJson, for a default (a class default object or a component template): the objects that still
+     * had the old default get the new one, as in the Details panel. Without this, placed actors keep the old value
+     * and are saved with it as their own. Counts the placed ones that followed, and those with a value of their own.
+     */
+    bool SetDefaultFromJson(UObject* Template, const FString& Name, const TSharedPtr<FJsonValue>& Value, FString& OutError,
+        int32& OutUpdated, int32& OutOwnValue);
+
     /** Export a property value as Unreal text. */
     FString ExportValue(UObject* Obj, FProperty* Prop);
 

@@ -427,32 +427,41 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (PropName.Equals(TEXT("CollisionProfileName"), ESearchCase::IgnoreCase) || PropName.Equals(TEXT("collision_profile"), ESearchCase::IgnoreCase)
                 || PropName.Equals(TEXT("CollisionProfile"), ESearchCase::IgnoreCase))
             {
+                const FName OldProfile = Prim->GetCollisionProfileName();
+                TArray<UObject*> Instances;
+                Prim->GetArchetypeInstances(Instances);
                 Prim->Modify();
                 Prim->SetCollisionProfileName(FName(*PropValue));
+                int32 Updated = 0, OwnValue = 0;
+                for (UObject* O : Instances)
+                {
+                    UPrimitiveComponent* Placed = Cast<UPrimitiveComponent>(O);
+                    if (!Placed) continue;
+                    const bool bFollow = Placed->GetCollisionProfileName() == OldProfile;
+                    if (bFollow)
+                    {
+                        Placed->Modify();
+                        Placed->SetCollisionProfileName(FName(*PropValue));
+                    }
+                    if (!Placed->IsTemplate() && Placed->GetTypedOuter<ULevel>()) ++(bFollow ? Updated : OwnValue);
+                }
                 FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
                 TSharedPtr<FJsonObject> CData = MakeShared<FJsonObject>();
                 CData->SetStringField(TEXT("property"), TEXT("CollisionProfileName"));
                 CData->SetStringField(TEXT("value"), Prim->GetCollisionProfileName().ToString());
                 CData->SetStringField(TEXT("target"), Target->GetName());
                 CData->SetStringField(TEXT("target_kind"), TargetKind);
+                CData->SetNumberField(TEXT("placed_updated"), (double)Updated);
+                CData->SetNumberField(TEXT("placed_with_own_value"), (double)OwnValue);
                 return SuccessWithData(CData);
             }
         }
 
-        FProperty* Prop = Target->GetClass()->FindPropertyByName(FName(*PropName));
-        if (!Prop)
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
-                TEXT("Property '%s' not found on %s"), *PropName, *Target->GetClass()->GetName())));
-
-        Target->Modify();
-        void* ValAddr = Prop->ContainerPtrToValuePtr<void>(Target);
-        const TCHAR* ImportResult = Prop->ImportText_Direct(*PropValue, ValAddr, Target, PPF_None);
-        if (!ImportResult)
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
-                TEXT("Could not parse value '%s' for property '%s' (%s)"), *PropValue, *PropName, *Prop->GetCPPType())));
-
-        FString NewValue;
-        Prop->ExportTextItem_Direct(NewValue, ValAddr, nullptr, Target, PPF_None);
+        FString Error;
+        int32 Updated = 0, OwnValue = 0;
+        if (!MCPPropertyUtils::SetDefaultFromJson(Target, PropName, Params->TryGetField(TEXT("property_value")), Error, Updated, OwnValue))
+            throw std::runtime_error(TCHAR_TO_UTF8(*Error));
+        const FString NewValue = MCPPropertyUtils::ExportValue(Target, MCPPropertyUtils::FindPropertyLoose(Target->GetClass(), PropName));
 
         FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
 
@@ -461,6 +470,8 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("value"),       NewValue);
         Data->SetStringField(TEXT("target"),      Target->GetName());
         Data->SetStringField(TEXT("target_kind"), TargetKind);
+        Data->SetNumberField(TEXT("placed_updated"), (double)Updated);
+        Data->SetNumberField(TEXT("placed_with_own_value"), (double)OwnValue);
         return SuccessWithData(Data);
     }));
 

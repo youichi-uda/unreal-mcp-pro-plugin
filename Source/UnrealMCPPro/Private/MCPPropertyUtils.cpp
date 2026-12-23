@@ -6,6 +6,7 @@
 #include "ActorFactories/ActorFactory.h"
 #include "Builders/CubeBuilder.h"
 #include "Engine/Blueprint.h"
+#include "Engine/Level.h"
 #include "GameFramework/Volume.h"
 #include "Components/SceneComponent.h"
 #include "Factories/Factory.h"
@@ -326,6 +327,48 @@ namespace MCPPropertyUtils
         Builder->Y = HalfExtent.Y * 2;
         Builder->Z = HalfExtent.Z * 2;
         UActorFactory::CreateBrushForVolumeActor(Volume, Builder);
+    }
+
+    bool SetDefaultFromJson(UObject* Template, const FString& Name, const TSharedPtr<FJsonValue>& Value, FString& OutError,
+        int32& OutUpdated, int32& OutOwnValue)
+    {
+        OutUpdated = OutOwnValue = 0;
+        FProperty* Prop = Template ? FindPropertyLoose(Template->GetClass(), Name) : nullptr;
+        TArray<TWeakObjectPtr<UObject>> Followers;
+        const auto IsPlaced = [](const UObject* O) { return !O->IsTemplate() && O->GetTypedOuter<ULevel>() != nullptr; };
+        if (Prop)
+        {
+            TArray<UObject*> Instances;
+            Template->GetArchetypeInstances(Instances);
+            for (UObject* O : Instances)
+            {
+                bool bSame = true;
+                for (int32 i = 0; i < Prop->ArrayDim && bSame; ++i) bSame = Prop->Identical_InContainer(O, Template, i);
+                if (bSame) Followers.Add(O);
+                else if (IsPlaced(O)) ++OutOwnValue;
+            }
+        }
+        if (!SetPropertyFromJson(Template, Name, Value, OutError)) return false;
+
+        // A copy would share the sub-objects of the template
+        if (Prop->HasAnyPropertyFlags(CPF_InstancedReference | CPF_ContainsInstancedReference)) return true;
+        for (const TWeakObjectPtr<UObject>& Weak : Followers)
+        {
+            UObject* O = Weak.Get();
+            if (!O) continue; // rebuilt from the template in the meantime
+            const bool bPlaced = IsPlaced(O);
+            O->Modify();
+#if WITH_EDITOR
+            O->PreEditChange(Prop);
+#endif
+            Prop->CopyCompleteValue_InContainer(O, Template);
+#if WITH_EDITOR
+            FPropertyChangedEvent Event(Prop, EPropertyChangeType::ValueSet);
+            O->PostEditChangeProperty(Event);
+#endif
+            if (bPlaced) ++OutUpdated;
+        }
+        return true;
     }
 
     void FinishSpawn(AActor* Actor, const FTransform& Transform, const FVector& HalfExtent)
