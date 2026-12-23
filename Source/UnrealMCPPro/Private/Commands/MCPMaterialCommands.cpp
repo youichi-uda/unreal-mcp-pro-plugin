@@ -150,20 +150,55 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         ThrowIfPIE();
         const FString MatPath   = GetStr(Params, TEXT("material_path"),   TEXT(""));
         const FString ParamName = GetStr(Params, TEXT("parameter_name"),  TEXT(""));
-        const FString ParamType = GetStr(Params, TEXT("parameter_type"),  TEXT("scalar"));
+        FString ParamType = GetStr(Params, TEXT("parameter_type"), TEXT(""));
         if (MatPath.IsEmpty())   throw std::runtime_error("material_path is required");
         if (ParamName.IsEmpty()) throw std::runtime_error("parameter_name is required");
 
         UMaterialInstanceConstant* MIC = LoadObject<UMaterialInstanceConstant>(nullptr, *MatPath);
         if (!MIC) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("MaterialInstanceConstant not found: %s"), *MatPath)));
 
+        // The engine takes any name and type without a word, and an override that the material does not have changes nothing
+        TArray<FString> Known;
+        FString KnownType;
+        FName Param(*ParamName);
+        auto Look = [&](const TCHAR* Type, void (UMaterialInterface::*Get)(TArray<FMaterialParameterInfo>&, TArray<FGuid>&) const)
+        {
+            TArray<FMaterialParameterInfo> Infos;
+            TArray<FGuid> Guids;
+            (MIC->*Get)(Infos, Guids);
+            for (const FMaterialParameterInfo& Info : Infos)
+            {
+                Known.Add(FString::Printf(TEXT("%s (%s)"), *Info.Name.ToString(), Type));
+                if (Info.Name == Param && (KnownType.IsEmpty() || ParamType == Type)) KnownType = Type;
+            }
+        };
+        Look(TEXT("scalar"),  &UMaterialInterface::GetAllScalarParameterInfo);
+        Look(TEXT("vector"),  &UMaterialInterface::GetAllVectorParameterInfo);
+        Look(TEXT("texture"), &UMaterialInterface::GetAllTextureParameterInfo);
+        if (KnownType.IsEmpty())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no scalar, vector or texture parameter '%s'. It has: %s. Nothing was changed"),
+                *MIC->GetName(), *ParamName, Known.Num() ? *FString::Join(Known, TEXT(", ")).Left(2000) : TEXT("none"))));
+        if (ParamType.IsEmpty()) ParamType = KnownType;
+        if (ParamType != KnownType)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is a %s parameter, and the value is a %s. Nothing was changed"), *ParamName, *KnownType, *ParamType)));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetMatParam", "MCP Set Material Parameter"));
         MIC->Modify();
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("parameter"), ParamName);
+        Data->SetStringField(TEXT("type"), ParamType);
 
         if (ParamType == TEXT("scalar"))
         {
-            const float Value = GetFloat(Params, TEXT("value"), 0.f);
-            UMaterialEditingLibrary::SetMaterialInstanceScalarParameterValue(MIC, FName(*ParamName), Value);
+            const TSharedPtr<FJsonValue> V = Params->TryGetField(TEXT("value"));
+            FString Text;
+            double Value = 0;
+            if (!V.IsValid() || !V->TryGetString(Text) || !MCPTypeParser::ReadNumber(Text, Value))
+                throw std::runtime_error("A scalar parameter needs a number as value. Nothing was changed");
+            UMaterialEditingLibrary::SetMaterialInstanceScalarParameterValue(MIC, Param, (float)Value);
+            float Now = 0.f;
+            MIC->GetScalarParameterValue(FMaterialParameterInfo(Param), Now);
+            Data->SetNumberField(TEXT("value"), Now);
         }
         else if (ParamType == TEXT("vector"))
         {
@@ -207,14 +242,20 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                     GetFloat(Params, TEXT("b"), 0.f),
                     GetFloat(Params, TEXT("a"), 1.f));
             }
-            UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(MIC, FName(*ParamName), Color);
+            UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(MIC, Param, Color);
+            FLinearColor Now = FLinearColor::Black;
+            MIC->GetVectorParameterValue(FMaterialParameterInfo(Param), Now);
+            Data->SetStringField(TEXT("value"), Now.ToString());
         }
         else if (ParamType == TEXT("texture"))
         {
-            const FString TexPath = GetStr(Params, TEXT("texture_path"), TEXT(""));
+            const FString TexPath = GetStr(Params, TEXT("texture_path"), GetStr(Params, TEXT("value")));
             UTexture* Tex = LoadObject<UTexture>(nullptr, *TexPath);
             if (!Tex) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Texture not found: %s"), *TexPath)));
-            UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MIC, FName(*ParamName), Tex);
+            UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MIC, Param, Tex);
+            UTexture* Now = nullptr;
+            MIC->GetTextureParameterValue(FMaterialParameterInfo(Param), Now);
+            Data->SetStringField(TEXT("value"), Now ? Now->GetPathName() : TEXT("None"));
         }
         else
         {
@@ -222,7 +263,7 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         MIC->MarkPackageDirty();
-        return Success();
+        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------
