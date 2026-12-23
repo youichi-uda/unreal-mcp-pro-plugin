@@ -142,11 +142,12 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString WidgetPath  = GetStr(Params, TEXT("widget_path"), TEXT(""));
         const FString WidgetName  = GetStr(Params, TEXT("widget_name"), TEXT(""));
         const FString PropName    = GetStr(Params, TEXT("property"),    TEXT(""));
-        const FString PropValue   = GetStr(Params, TEXT("value"),       TEXT(""));
+        const TSharedPtr<FJsonValue> Value = Params->TryGetField(TEXT("value"));
 
         if (WidgetPath.IsEmpty())  throw std::runtime_error("widget_path is required");
         if (WidgetName.IsEmpty())  throw std::runtime_error("widget_name is required");
         if (PropName.IsEmpty())    throw std::runtime_error("property is required");
+        if (!Value.IsValid())      throw std::runtime_error("value is required");
 
         UWidgetBlueprint* WB = LoadObject<UWidgetBlueprint>(nullptr, *WidgetPath);
         if (!WB)
@@ -159,49 +160,59 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!TargetWidget)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Widget not found: %s"), *WidgetName)));
 
-        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetWidgetProp", "MCP Set Widget Property"));
-        TargetWidget->Modify();
+        auto Number = [&]() -> float
+        {
+            FString Text;
+            double Num = 0;
+            if (!Value->TryGetString(Text) || !MCPTypeParser::ReadNumber(Text, Num))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s needs a number. Nothing was changed"), *PropName)));
+            return (float)Num;
+        };
 
-        // Handle common properties
-        if (UTextBlock* TB = Cast<UTextBlock>(TargetWidget))
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetWidgetProp", "MCP Set Widget Property"));
+        FString NewValue;
+        UTextBlock* TB  = Cast<UTextBlock>(TargetWidget);
+        UImage*     Img = Cast<UImage>(TargetWidget);
+
+        // Names of our own; every other name is a property of the widget
+        if (TB && PropName == TEXT("font_size"))
         {
-            if (PropName == TEXT("text") || PropName == TEXT("Text"))
-            {
-                TB->SetText(FText::FromString(PropValue));
-            }
-            else if (PropName == TEXT("font_size"))
-            {
-                FSlateFontInfo FontInfo = TB->GetFont();
-                FontInfo.Size = FCString::Atoi(*PropValue);
-                TB->SetFont(FontInfo);
-            }
+            const float Size = Number();
+            if (Size <= 0.f) throw std::runtime_error("font_size must be greater than 0. Nothing was changed");
+            TB->Modify();
+            FSlateFontInfo FontInfo = TB->GetFont();
+            FontInfo.Size = Size;
+            TB->SetFont(FontInfo);
+            NewValue = FString::SanitizeFloat(TB->GetFont().Size);
         }
-        else if (UImage* Img = Cast<UImage>(TargetWidget))
+        else if (Img && (PropName == TEXT("color_r") || PropName == TEXT("color_g") || PropName == TEXT("color_b") || PropName == TEXT("color_a")))
         {
-            if (PropName == TEXT("color_r") || PropName == TEXT("color_g") || PropName == TEXT("color_b") || PropName == TEXT("color_a"))
-            {
-                FLinearColor Col = Img->GetColorAndOpacity();
-                if (PropName == TEXT("color_r")) Col.R = FCString::Atof(*PropValue);
-                if (PropName == TEXT("color_g")) Col.G = FCString::Atof(*PropValue);
-                if (PropName == TEXT("color_b")) Col.B = FCString::Atof(*PropValue);
-                if (PropName == TEXT("color_a")) Col.A = FCString::Atof(*PropValue);
-                Img->SetColorAndOpacity(Col);
-            }
+            const float Channel = Number();
+            Img->Modify();
+            FLinearColor Col = Img->GetColorAndOpacity();
+            if (PropName == TEXT("color_r")) Col.R = Channel;
+            if (PropName == TEXT("color_g")) Col.G = Channel;
+            if (PropName == TEXT("color_b")) Col.B = Channel;
+            if (PropName == TEXT("color_a")) Col.A = Channel;
+            Img->SetColorAndOpacity(Col);
+            NewValue = Img->GetColorAndOpacity().ToString();
         }
         else
         {
-            // Generic property via reflection
-            FProperty* Prop = TargetWidget->GetClass()->FindPropertyByName(FName(*PropName));
-            if (!Prop)
-                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Property '%s' not found on widget class %s"), *PropName, *TargetWidget->GetClass()->GetName())));
-            // Note: generic string-to-property import requires ImportText
-            Prop->ImportText_Direct(*PropValue, Prop->ContainerPtrToValuePtr<void>(TargetWidget), TargetWidget, PPF_None);
+            FString Error;
+            if (!MCPPropertyUtils::SetPropertyFromJson(TargetWidget, PropName, Value, Error))
+                throw std::runtime_error(TCHAR_TO_UTF8(*Error));
+            NewValue = MCPPropertyUtils::ExportValue(TargetWidget, MCPPropertyUtils::FindPropertyLoose(TargetWidget->GetClass(), PropName));
         }
 
         WB->MarkPackageDirty();
         FKismetEditorUtilities::CompileBlueprint(WB);
 
-        return Success(FString::Printf(TEXT("Property '%s' set on widget '%s'"), *PropName, *WidgetName));
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("widget"),   WidgetName);
+        Data->SetStringField(TEXT("property"), PropName);
+        Data->SetStringField(TEXT("value"),    NewValue);
+        return SuccessWithData(Data);
     }));
 
     // set_widget_binding
