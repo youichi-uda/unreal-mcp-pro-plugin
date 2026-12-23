@@ -183,45 +183,6 @@ void FMCPLightingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     }));
 
     // -------------------------------------------------------------------------
-    // set_lumen_settings
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("set_lumen_settings"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        ThrowIfPIE();
-        // Lumen is configured via console variables and project settings
-        UWorld* World = GetEditorWorld();
-
-        // Build console commands for Lumen
-        if (Params->HasField(TEXT("enable_lumen")))
-        {
-            const bool bEnable = GetBool(Params, TEXT("enable_lumen"), true);
-            const FString Cmd = FString::Printf(TEXT("r.Lumen.Enabled %d"), bEnable ? 1 : 0);
-            GEditor->Exec(World, *Cmd);
-        }
-        if (Params->HasField(TEXT("enable_global_illumination")))
-        {
-            const bool bEnable = GetBool(Params, TEXT("enable_global_illumination"), true);
-            const FString Cmd = FString::Printf(TEXT("r.Lumen.GlobalIllumination.Enable %d"), bEnable ? 1 : 0);
-            GEditor->Exec(World, *Cmd);
-        }
-        if (Params->HasField(TEXT("enable_reflections")))
-        {
-            const bool bEnable = GetBool(Params, TEXT("enable_reflections"), true);
-            const FString Cmd = FString::Printf(TEXT("r.Lumen.Reflections.Enable %d"), bEnable ? 1 : 0);
-            GEditor->Exec(World, *Cmd);
-        }
-        if (Params->HasField(TEXT("quality")))
-        {
-            const float Q = GetFloat(Params, TEXT("quality"), 1.f);
-            const FString Cmd = FString::Printf(TEXT("r.Lumen.GlobalIllumination.Quality %f"), Q);
-            GEditor->Exec(World, *Cmd);
-        }
-
-        return Success();
-    }));
-
-    // -------------------------------------------------------------------------
     // set_skylight
     // -------------------------------------------------------------------------
     Router->Register(TEXT("set_skylight"), FMCPCommandHandler::CreateLambda(

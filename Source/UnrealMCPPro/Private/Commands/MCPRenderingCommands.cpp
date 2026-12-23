@@ -13,17 +13,68 @@
 #include "LevelEditorViewport.h"
 #include <stdexcept>
 
-// Helper to set a float console variable safely
-static void SetCVarF(const TCHAR* VarName, float Value)
+/** What a settings command did: names that took the value, and names that did not with the reason. */
+struct FMCPApplied
 {
-    IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(VarName);
-    if (CVar) CVar->Set(Value, ECVF_SetByCode);
+    TSharedPtr<FJsonObject> Applied = MakeShared<FJsonObject>();
+    TSharedPtr<FJsonObject> NotApplied = MakeShared<FJsonObject>();
+
+    /** Same strength as typing it into the console. Reads the value back: a variable can be missing, read-only or clamped. */
+    void CVar(const TCHAR* Name, float Value)
+    {
+        IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name);
+        if (!Var) { NotApplied->SetStringField(Name, TEXT("this engine version has no such console variable")); return; }
+        Var->Set(*FString::SanitizeFloat(Value, 0), ECVF_SetByConsole);
+        if (FMath::IsNearlyEqual(Var->GetFloat(), Value, 1.e-3f)) Applied->SetNumberField(Name, Value);
+        else NotApplied->SetStringField(Name, FString::Printf(TEXT("the console variable stayed at %s"), *Var->GetString()));
+    }
+
+    TSharedPtr<FJsonObject> Report() const
+    {
+        if (!Applied->Values.Num())
+        {
+            FString Why;
+            for (const auto& P : NotApplied->Values) Why += FString::Printf(TEXT(" %s: %s."), *FString(*P.Key), *P.Value->AsString());
+            throw std::runtime_error(TCHAR_TO_UTF8(*(Why.IsEmpty() ? FString(TEXT("No setting was given")) : TEXT("Nothing was applied.") + Why)));
+        }
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetObjectField(TEXT("applied"), Applied);
+        if (NotApplied->Values.Num()) Data->SetObjectField(TEXT("not_applied"), NotApplied);
+        Data->SetStringField(TEXT("note"), TEXT("Console variables (r.*) last until the editor closes; a PostProcessVolume is saved with the level"));
+        return Data;
+    }
+};
+
+/** Lumen has no console variables for quality and distance: they belong to the post process settings. */
+static void SetOnUnboundVolume(UWorld* World, FMCPApplied& Out, const TCHAR* Name, float Value, TFunctionRef<void(FPostProcessSettings&, float)> Set)
+{
+    APostProcessVolume* Best = nullptr;
+    for (TActorIterator<APostProcessVolume> It(World); It; ++It)
+        if (It->bUnbound && It->bEnabled && (!Best || It->Priority > Best->Priority)) Best = *It;
+    if (!Best) { Out.NotApplied->SetStringField(Name, TEXT("it is a setting of a PostProcessVolume, and the level has no unbound one: call add_post_process_volume first")); return; }
+    Best->Modify();
+    Set(Best->Settings, Value);
+    Best->MarkPackageDirty();
+    Out.Applied->SetStringField(Name, FString::Printf(TEXT("%s on %s"), *FString::SanitizeFloat(Value), *Best->GetActorLabel()));
 }
 
-static void SetCVarI(const TCHAR* VarName, int32 Value)
+static void SetLumenQuality(UWorld* World, FMCPApplied& Out, float Q)
 {
-    IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(VarName);
-    if (CVar) CVar->Set(Value, ECVF_SetByCode);
+    SetOnUnboundVolume(World, Out, TEXT("LumenSceneLightingQuality"), Q, [](FPostProcessSettings& S, float V) { S.bOverride_LumenSceneLightingQuality = true; S.LumenSceneLightingQuality = V; });
+    SetOnUnboundVolume(World, Out, TEXT("LumenFinalGatherQuality"),   Q, [](FPostProcessSettings& S, float V) { S.bOverride_LumenFinalGatherQuality = true;   S.LumenFinalGatherQuality = V; });
+}
+
+/** The method is what a view uses unless a volume overrides it (0 none, 1 Lumen, 2 screen space); Allow switches Lumen off everywhere. */
+static void SetLumenGI(FMCPApplied& Out, bool bOn)
+{
+    if (bOn) Out.CVar(TEXT("r.DynamicGlobalIlluminationMethod"), 1);
+    Out.CVar(TEXT("r.Lumen.DiffuseIndirect.Allow"), bOn ? 1 : 0);
+}
+
+static void SetLumenReflections(FMCPApplied& Out, bool bOn)
+{
+    if (bOn) Out.CVar(TEXT("r.ReflectionMethod"), 1);
+    Out.CVar(TEXT("r.Lumen.Reflections.Allow"), bOn ? 1 : 0);
 }
 
 void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
@@ -253,41 +304,45 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         ThrowIfPIE();
         UWorld* World = GetEditorWorld();
 
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetLumenGI", "MCP Set Lumen Settings"));
+        FMCPApplied Out;
         if (HasParam(Params, TEXT("enabled")))
         {
-            const bool bEnable = GetBool(Params, TEXT("enabled"), true);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Lumen.Enabled %d"), bEnable ? 1 : 0));
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Lumen.GlobalIllumination.Enable %d"), bEnable ? 1 : 0));
+            SetLumenGI(Out, GetBool(Params, TEXT("enabled"), true));
+            SetLumenReflections(Out, GetBool(Params, TEXT("enabled"), true));
         }
         if (HasParam(Params, TEXT("quality")))
-        {
-            const float Q = GetFloat(Params, TEXT("quality"), 1.f);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Lumen.GlobalIllumination.Quality %f"), Q));
-        }
+            SetLumenQuality(World, Out, GetFloat(Params, TEXT("quality"), 1.f));
         if (HasParam(Params, TEXT("final_gather_quality")))
-        {
-            const float FGQ = GetFloat(Params, TEXT("final_gather_quality"), 1.f);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Lumen.Reflections.Quality %f"), FGQ));
-        }
-        if (HasParam(Params, TEXT("scene_capture_cache_resolution")))
-        {
-            const float Res = GetFloat(Params, TEXT("scene_capture_cache_resolution"), 1.f);
-            SetCVarF(TEXT("r.Lumen.GlobalIllumination.RadianceCacheResolution"), Res);
-        }
+            SetOnUnboundVolume(World, Out, TEXT("LumenFinalGatherQuality"), GetFloat(Params, TEXT("final_gather_quality"), 1.f),
+                [](FPostProcessSettings& S, float V) { S.bOverride_LumenFinalGatherQuality = true; S.LumenFinalGatherQuality = V; });
         if (HasParam(Params, TEXT("max_trace_distance")))
-        {
-            const float Dist = GetFloat(Params, TEXT("max_trace_distance"), 20000.f);
-            SetCVarF(TEXT("r.Lumen.MaxTraceDistance"), Dist);
-        }
+            SetOnUnboundVolume(World, Out, TEXT("LumenMaxTraceDistance"), GetFloat(Params, TEXT("max_trace_distance"), 20000.f),
+                [](FPostProcessSettings& S, float V) { S.bOverride_LumenMaxTraceDistance = true; S.LumenMaxTraceDistance = V; });
         if (HasParam(Params, TEXT("hardware_ray_tracing")))
-        {
-            const bool bHWRT = GetBool(Params, TEXT("hardware_ray_tracing"), false);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Lumen.HardwareRayTracing %d"), bHWRT ? 1 : 0));
-        }
+            Out.CVar(TEXT("r.Lumen.HardwareRayTracing"), GetBool(Params, TEXT("hardware_ray_tracing"), false) ? 1 : 0);
+        return SuccessWithData(Out.Report());
+    }));
 
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("result"), TEXT("Lumen GI settings applied. Check the Output Log for any errors."));
-        return SuccessWithData(Data);
+    // set_lumen_settings
+    Router->Register(TEXT("set_lumen_settings"), FMCPCommandHandler::CreateLambda(
+        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
+    {
+        ThrowIfPIE();
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetLumen", "MCP Set Lumen Settings"));
+        FMCPApplied Out;
+        if (HasParam(Params, TEXT("enable_lumen")))
+        {
+            SetLumenGI(Out, GetBool(Params, TEXT("enable_lumen"), true));
+            SetLumenReflections(Out, GetBool(Params, TEXT("enable_lumen"), true));
+        }
+        if (HasParam(Params, TEXT("enable_global_illumination")))
+            SetLumenGI(Out, GetBool(Params, TEXT("enable_global_illumination"), true));
+        if (HasParam(Params, TEXT("enable_reflections")))
+            SetLumenReflections(Out, GetBool(Params, TEXT("enable_reflections"), true));
+        if (HasParam(Params, TEXT("quality")))
+            SetLumenQuality(GetEditorWorld(), Out, GetFloat(Params, TEXT("quality"), 1.f));
+        return SuccessWithData(Out.Report());
     }));
 
     // set_virtual_shadow_maps
@@ -295,37 +350,18 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
         ThrowIfPIE();
-        UWorld* World = GetEditorWorld();
-
+        FMCPApplied Out;
         if (HasParam(Params, TEXT("enabled")))
-        {
-            const bool bEnable = GetBool(Params, TEXT("enabled"), true);
-            GEditor->Exec(World, *FString::Printf(TEXT("r.Shadow.Virtual.Enable %d"), bEnable ? 1 : 0));
-        }
+            Out.CVar(TEXT("r.Shadow.Virtual.Enable"), GetBool(Params, TEXT("enabled"), true) ? 1 : 0);
         if (HasParam(Params, TEXT("resolution_lod_bias")))
-        {
-            const float Bias = GetFloat(Params, TEXT("resolution_lod_bias"), 0.f);
-            SetCVarF(TEXT("r.Shadow.Virtual.ResolutionLodBiasLocal"), Bias);
-        }
+            Out.CVar(TEXT("r.Shadow.Virtual.ResolutionLodBiasLocal"), GetFloat(Params, TEXT("resolution_lod_bias"), 0.f));
         if (HasParam(Params, TEXT("cache_invalidation_mode")))
-        {
-            const int32 Mode = GetInt(Params, TEXT("cache_invalidation_mode"), 2);
-            SetCVarI(TEXT("r.Shadow.Virtual.Cache.InvalidationBehavior"), Mode);
-        }
+            Out.NotApplied->SetStringField(TEXT("cache_invalidation_mode"), TEXT("the engine has no such setting; set 'Shadow Cache Invalidation Behavior' on the mesh component"));
         if (HasParam(Params, TEXT("max_physical_pages")))
-        {
-            const int32 Pages = GetInt(Params, TEXT("max_physical_pages"), 4096);
-            SetCVarI(TEXT("r.Shadow.Virtual.MaxPhysicalPages"), Pages);
-        }
+            Out.CVar(TEXT("r.Shadow.Virtual.MaxPhysicalPages"), GetInt(Params, TEXT("max_physical_pages"), 4096));
         if (HasParam(Params, TEXT("one_pass_projection")))
-        {
-            const bool bOnePass = GetBool(Params, TEXT("one_pass_projection"), false);
-            SetCVarI(TEXT("r.Shadow.Virtual.OnePassProjection"), bOnePass ? 1 : 0);
-        }
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("result"), TEXT("Virtual Shadow Map settings applied via console variables."));
-        return SuccessWithData(Data);
+            Out.CVar(TEXT("r.Shadow.Virtual.OnePassProjection"), GetBool(Params, TEXT("one_pass_projection"), false) ? 1 : 0);
+        return SuccessWithData(Out.Report());
     }));
 
     // set_show_flag
