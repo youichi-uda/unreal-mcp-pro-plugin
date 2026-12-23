@@ -1,4 +1,5 @@
 #include "Commands/MCPBatchCommands.h"
+#include "MCPPropertyUtils.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "Engine/World.h"
@@ -169,20 +170,8 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString PropertyName = GetStr(Params, TEXT("property"), TEXT(""));
         if (PropertyName.IsEmpty()) throw std::runtime_error("property is required");
 
-        // Value can be any JSON type — convert to string for property import
-        FString ValueStr;
-        const TSharedPtr<FJsonObject>* ValueObj = nullptr;
-        const TArray<TSharedPtr<FJsonValue>>* ValueArr = nullptr;
-        bool bBool = false;
-        double bNum = 0.0;
-        FString bStr;
-
-        if (Params->TryGetStringField(TEXT("value"), bStr))
-            ValueStr = bStr;
-        else if (Params->TryGetBoolField(TEXT("value"), bBool))
-            ValueStr = bBool ? TEXT("true") : TEXT("false");
-        else if (Params->TryGetNumberField(TEXT("value"), bNum))
-            ValueStr = FString::Printf(TEXT("%g"), bNum);
+        const TSharedPtr<FJsonValue> Value = Params->TryGetField(TEXT("value"));
+        if (!Value.IsValid()) throw std::runtime_error("value is required");
 
         // Optional component name
         const FString ComponentName = GetStr(Params, TEXT("component"), TEXT(""));
@@ -204,6 +193,7 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             UObject* Target = Actor;
             if (!ComponentName.IsEmpty())
             {
+                Target = nullptr;
                 TArray<UActorComponent*> Comps;
                 Actor->GetComponents(Comps);
                 for (UActorComponent* C : Comps)
@@ -214,21 +204,24 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                         break;
                     }
                 }
+                if (!Target)
+                {
+                    Errors.Add(FString::Printf(TEXT("'%s' has no component '%s'"), *Lbl, *ComponentName));
+                    continue;
+                }
             }
 
-            FProperty* Prop = Target->GetClass()->FindPropertyByName(FName(*PropertyName));
-            if (!Prop)
+            FString Error;
+            if (!MCPPropertyUtils::SetPropertyFromJson(Target, PropertyName, Value, Error))
             {
-                Errors.Add(FString::Printf(TEXT("Property '%s' not found on '%s'"), *PropertyName, *Lbl));
+                Errors.Add(FString::Printf(TEXT("'%s': %s"), *Lbl, *Error));
                 continue;
             }
-
-            Target->Modify();
-            Prop->ImportText_InContainer(*ValueStr, Target, Target, PPF_None);
-            Target->PostEditChange();
-
+            Actor->MarkPackageDirty();
             Applied.Add(Lbl);
         }
+        if (Applied.Num() == 0)
+            throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Nothing was changed. ") + FString::Join(Errors, TEXT("; ")).Left(2000))));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetNumberField(TEXT("applied_count"), (double)Applied.Num());
