@@ -27,37 +27,44 @@ void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         ThrowIfPIE();
         const FString ActorLabel  = GetStr(Params, TEXT("label"), TEXT(""));
         const FString SoundPath   = GetStr(Params, TEXT("sound_asset"), TEXT(""));
-        const FString CompName    = GetStr(Params, TEXT("component_name"), TEXT("AudioComponent"));
+        const FString CompName    = GetStr(Params, TEXT("component_name"), TEXT(""));
         const bool    bAutoActivate = GetBool(Params, TEXT("auto_activate"), false);
 
         if (ActorLabel.IsEmpty()) throw std::runtime_error("label is required");
 
         AActor* Actor = RequireActor(ActorLabel);
 
+        USoundBase* Sound = nullptr;
+        if (!SoundPath.IsEmpty())
+        {
+            Sound = LoadObject<USoundBase>(nullptr, *SoundPath);
+            if (!Sound)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Sound not found: %s. No component was added"), *SoundPath)));
+        }
+        const FName FreeName = MCPPropertyUtils::FreeObjectName(Actor, UAudioComponent::StaticClass(), CompName);
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddAudioComp", "MCP Add Audio Component"));
         Actor->Modify();
 
-        UAudioComponent* AudioComp = NewObject<UAudioComponent>(Actor, *CompName);
+        UAudioComponent* AudioComp = NewObject<UAudioComponent>(Actor, FreeName, RF_Transactional);
         if (!AudioComp) throw std::runtime_error("Failed to create AudioComponent");
 
         AudioComp->bAutoActivate = bAutoActivate;
 
-        // Load and assign sound asset if provided
-        if (!SoundPath.IsEmpty())
-        {
-            USoundBase* Sound = LoadObject<USoundBase>(nullptr, *SoundPath);
-            if (Sound)
-                AudioComp->SetSound(Sound);
-        }
+        if (Sound) AudioComp->SetSound(Sound);
 
+        if (USceneComponent* Root = Actor->GetRootComponent()) AudioComp->SetupAttachment(Root);
+        else                                                   Actor->SetRootComponent(AudioComp);
+        // Only instance components are saved with the level and shown in the Details panel
+        Actor->AddInstanceComponent(AudioComp);
         AudioComp->RegisterComponent();
-        AudioComp->AttachToComponent(Actor->GetRootComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+        Actor->MarkPackageDirty();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("actor_label"),     ActorLabel);
         Data->SetStringField(TEXT("component_name"),  AudioComp->GetName());
-        if (!SoundPath.IsEmpty())
-            Data->SetStringField(TEXT("sound_asset"), SoundPath);
+        if (AudioComp->Sound)
+            Data->SetStringField(TEXT("sound_asset"), AudioComp->Sound->GetPathName());
         return SuccessWithData(Data);
     }));
 
