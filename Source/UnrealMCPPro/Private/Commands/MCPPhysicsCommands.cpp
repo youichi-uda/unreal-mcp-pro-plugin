@@ -9,6 +9,7 @@
 #include "PhysicsEngine/PhysicsConstraintActor.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "ScopedTransaction.h"
+#include "Engine/CollisionProfile.h"
 
 void FMCPPhysicsCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -37,14 +38,32 @@ void FMCPPhysicsCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetPhysicsSimulation", "MCP Set Physics Simulation"));
         Actor->Modify();
 
+        int32 MobilityChanged = 0;
+        TArray<TSharedPtr<FJsonValue>> Warnings;
         for (UPrimitiveComponent* Comp : PrimComps)
         {
             if (!Comp) continue;
             Comp->Modify();
+            // As the check box in the Details panel: a body only moves if it is Movable, and the default
+            // collision profiles follow (FBodyInstanceEditorHelpers)
+            if (bSimulate && Comp->Mobility != EComponentMobility::Movable)
+            {
+                Comp->SetMobility(EComponentMobility::Movable);
+                ++MobilityChanged;
+            }
+            const FName Profile = Comp->GetCollisionProfileName();
+            if (bSimulate && (Profile == UCollisionProfile::BlockAll_ProfileName || Profile == UCollisionProfile::BlockAllDynamic_ProfileName))
+                Comp->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+            else if (!bSimulate && Profile == UCollisionProfile::PhysicsActor_ProfileName)
+                Comp->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
             Comp->SetSimulatePhysics(bSimulate);
             if (bSimulate)
             {
                 Comp->SetEnableGravity(bGravity);
+                if (!CollisionEnabledHasPhysics(Comp->GetCollisionEnabled()))
+                    Warnings.Add(MakeShared<FJsonValueString>(FString::Printf(
+                        TEXT("%s will not move: its collision profile '%s' has no physics collision (set_collision_preset)"),
+                        *Comp->GetName(), *Comp->GetCollisionProfileName().ToString())));
             }
         }
 
@@ -52,6 +71,8 @@ void FMCPPhysicsCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("actor"),           Actor->GetActorLabel());
         Data->SetBoolField  (TEXT("simulate_physics"), bSimulate);
         Data->SetBoolField  (TEXT("gravity_enabled"),  bGravity);
+        if (MobilityChanged) Data->SetNumberField(TEXT("changed_to_movable"), (double)MobilityChanged);
+        if (Warnings.Num()) Data->SetArrayField(TEXT("warnings"), Warnings);
         Data->SetNumberField(TEXT("components_affected"), (double)PrimComps.Num());
         return SuccessWithData(Data);
     }));
