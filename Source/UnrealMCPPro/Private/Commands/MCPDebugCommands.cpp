@@ -66,20 +66,7 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("run_console_command"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        const FString Command = GetStr(Params, TEXT("command"), TEXT(""));
-        if (Command.IsEmpty()) throw std::runtime_error("command is required");
-
-        // Execute via GEngine
-        if (!GEngine)
-            throw std::runtime_error("GEngine not available");
-
-        UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
-        GEngine->Exec(World, *Command);
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("command"),  Command);
-        Data->SetStringField(TEXT("status"),   TEXT("executed"));
-        return SuccessWithData(Data);
+        return SuccessWithData(RunConsole(GetStr(Params, TEXT("command"))));
     }));
 
     // -------------------------------------------------------------------------
@@ -176,26 +163,6 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
         return SuccessWithData(ReadLog(GetInt(Params, TEXT("count"), 50), GetStr(Params, TEXT("filter"), TEXT(""))));
-    }));
-
-    // -------------------------------------------------------------------------
-    // execute_console_command  (alias used by TS tool execute_console_command)
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("execute_console_command"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        const FString Command = GetStr(Params, TEXT("command"), TEXT(""));
-        if (Command.IsEmpty()) throw std::runtime_error("command is required");
-
-        if (!GEngine) throw std::runtime_error("GEngine not available");
-
-        UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
-        GEngine->Exec(World, *Command);
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("command"), Command);
-        Data->SetStringField(TEXT("status"),  TEXT("executed"));
-        return SuccessWithData(Data);
     }));
 
     // -------------------------------------------------------------------------

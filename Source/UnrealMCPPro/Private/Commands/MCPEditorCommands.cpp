@@ -95,18 +95,7 @@ void FMCPEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("execute_console_command"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        const FString Command = GetStr(Params, TEXT("command"), TEXT(""));
-        if (Command.IsEmpty()) throw std::runtime_error("command is required");
-
-        if (!GEditor) throw std::runtime_error("GEditor is null");
-
-        UWorld* World = GetEditorWorld();
-        // GEditor->Exec returns bool on older UE but is void in 5.x — just call it
-        GEditor->Exec(World, *Command);
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("command"), Command);
-        return SuccessWithData(Data);
+        return SuccessWithData(RunConsole(GetStr(Params, TEXT("command"))));
     }));
 
     // -------------------------------------------------------------------------
