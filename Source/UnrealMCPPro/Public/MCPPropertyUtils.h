@@ -5,6 +5,7 @@
 #include "Dom/JsonValue.h"
 
 class UFactory;
+class AVolume;
 
 /** Reflection helpers shared by commands that set arbitrary properties from JSON. */
 namespace MCPPropertyUtils
@@ -49,6 +50,9 @@ namespace MCPPropertyUtils
      * name if the old object was deleted and only waits for garbage collection, or if Wanted is empty.
      */
     FName FreeObjectName(UObject* Outer, UClass* Class, const FString& Wanted);
+
+    /** Give a volume its box. SpawnActor() alone leaves a volume without any shape, and it then does nothing. */
+    void BuildBox(AVolume* Volume, const FVector& HalfExtent);
 
     /**
      * A class by class path, Blueprint path or short name (with or without the A/U prefix; a Blueprint's

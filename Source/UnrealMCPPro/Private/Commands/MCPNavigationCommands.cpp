@@ -8,6 +8,8 @@
 #include "NavAreas/NavArea.h"
 #include "NavAreas/NavArea_Default.h"
 #include "NavAreas/NavArea_Obstacle.h"
+#include "NavAreas/NavArea_Null.h"
+#include "MCPPropertyUtils.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -121,8 +123,17 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
             GetFloat(Params, TEXT("extent_x"), 500.f),
             GetFloat(Params, TEXT("extent_y"), 500.f),
             GetFloat(Params, TEXT("extent_z"), 200.f));
-        const FString AreaType  = GetStr(Params, TEXT("area_type"), TEXT("Obstacle"));
+        const FString AreaType  = GetStr(Params, TEXT("area_type"), TEXT("Null"));
         const FString Label     = GetStr(Params, TEXT("label"),     TEXT("NavModifier"));
+
+        // Null cannot be walked on. Obstacle can: it only costs so much that a path takes any other way.
+        UClass* AreaClass =
+            AreaType == TEXT("Null")     ? UNavArea_Null::StaticClass() :
+            AreaType == TEXT("Obstacle") ? UNavArea_Obstacle::StaticClass() :
+            AreaType == TEXT("Default")  ? UNavArea_Default::StaticClass() :
+            MCPPropertyUtils::RequireClass(AreaType, UNavArea::StaticClass());
+        if (Extent.X <= 0 || Extent.Y <= 0 || Extent.Z <= 0)
+            throw std::runtime_error("The extent must be greater than 0 on every axis");
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddNavModifier", "MCP Add Nav Modifier"));
 
@@ -131,19 +142,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         ANavModifierVolume* NavMod = World->SpawnActor<ANavModifierVolume>(Loc, FRotator::ZeroRotator, SpawnParams);
         if (!NavMod) throw std::runtime_error("Failed to spawn NavModifierVolume");
 
-        // Set the brush extent
-        if (UBrushComponent* BrushComp = NavMod->FindComponentByClass<UBrushComponent>())
-        {
-            NavMod->BrushBuilder = nullptr; // built-in box brush
-        }
-        // Set box size via scale
-        NavMod->SetActorScale3D(Extent / 100.f); // rough scale
-
-        // Set area class (AreaClass is exposed via SetAreaClass in 5.x)
-        if (AreaType == TEXT("Default"))
-            NavMod->SetAreaClass(UNavArea_Default::StaticClass());
-        else if (AreaType == TEXT("Obstacle") || AreaType == TEXT("Null"))
-            NavMod->SetAreaClass(UNavArea_Obstacle::StaticClass());
+        MCPPropertyUtils::BuildBox(NavMod, Extent);
+        NavMod->SetAreaClass(AreaClass); // also tells the navigation system about the new box
 
         NavMod->SetActorLabel(Label);
         NavMod->MarkPackageDirty();
@@ -152,6 +152,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         Data->SetStringField(TEXT("actor_label"), NavMod->GetActorLabel());
         Data->SetStringField(TEXT("actor_path"),  NavMod->GetPathName());
         Data->SetStringField(TEXT("area_type"),   AreaType);
+        Data->SetStringField(TEXT("area_class"),  NavMod->GetAreaClass() ? NavMod->GetAreaClass()->GetName() : TEXT("None"));
+        const FVector Size = NavMod->GetComponentsBoundingBox(true).GetSize();
+        Data->SetStringField(TEXT("size"),        FString::Printf(TEXT("%.1f,%.1f,%.1f"), Size.X, Size.Y, Size.Z));
         return SuccessWithData(Data);
     }));
 

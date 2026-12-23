@@ -2,7 +2,10 @@
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "ActorFactories/ActorFactory.h"
+#include "Builders/CubeBuilder.h"
 #include "Engine/Blueprint.h"
+#include "GameFramework/Volume.h"
 #include "Factories/Factory.h"
 #include "JsonObjectConverter.h"
 #include "Misc/PackageName.h"
@@ -187,6 +190,17 @@ namespace MCPPropertyUtils
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' already exists in %s (%s). Use another name"),
                 *Wanted, *Outer->GetName(), *Old->GetClass()->GetName())));
         return MakeUniqueObjectName(Outer, Class, Name);
+    }
+
+    void BuildBox(AVolume* Volume, const FVector& HalfExtent)
+    {
+        if (HalfExtent.X <= 0 || HalfExtent.Y <= 0 || HalfExtent.Z <= 0)
+            throw std::runtime_error("The box extent must be greater than 0 on every axis");
+        UCubeBuilder* Builder = NewObject<UCubeBuilder>();
+        Builder->X = HalfExtent.X * 2;
+        Builder->Y = HalfExtent.Y * 2;
+        Builder->Z = HalfExtent.Z * 2;
+        UActorFactory::CreateBrushForVolumeActor(Volume, Builder);
     }
 
     UClass* RequireClass(const FString& InName, UClass* Base)
