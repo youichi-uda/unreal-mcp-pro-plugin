@@ -11,7 +11,9 @@
 #include "Factories/BlueprintFactory.h"
 #include "GameplayTagsManager.h"
 #include "GameplayTagsModule.h"
-// GameplayTagsEditorModule.h may not be available; use UGameplayTagsManager directly
+#include "GameplayTagsEditorModule.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "UObject/UObjectGlobals.h"
 #include "GameFramework/Pawn.h"
 #include "EngineUtils.h"
@@ -110,15 +112,19 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         ThrowIfPIE();
         const FString TagName    = GetStr(Params, TEXT("tag"),      TEXT(""));
         const FString TagComment = GetStr(Params, TEXT("comment"),  TEXT("Added via MCP"));
-        const FString TagSource  = GetStr(Params, TEXT("source"),   TEXT("ProjectSettings"));
+        FString TagSource        = GetStr(Params, TEXT("source"),   TEXT(""));
 
         if (TagName.IsEmpty()) throw std::runtime_error("tag is required (e.g. 'GameplayTag.Combat.Attack')");
 
         UGameplayTagsManager& TagManager = UGameplayTagsManager::Get();
 
-        // Check if tag already exists
-        FGameplayTag ExistingTag = TagManager.RequestGameplayTag(FName(*TagName), /*bErrorIfNotFound=*/false);
-        if (ExistingTag.IsValid())
+        FText Why;
+        FString Fixed;
+        if (!TagManager.IsValidGameplayTagString(TagName, &Why, &Fixed))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is not a valid tag: %s (try '%s')"), *TagName, *Why.ToString(), *Fixed)));
+
+        // Only a tag written somewhere counts: A.B is no tag of its own just because A.B.C exists
+        if (TagManager.IsDictionaryTag(FName(*TagName)))
         {
             TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
             Data->SetStringField(TEXT("tag"),            TagName);
@@ -126,20 +132,39 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             return SuccessWithData(Data);
         }
 
-        // Add the tag to the ini source via the editor module (IGameplayTagsModule has no
-        // AddNewGameplayTagToINI in UE 5.7; the editor module exposes it instead).
-        TagManager.AddNativeGameplayTag(FName(*TagName), TagComment);
+        if (!TagManager.ShouldImportTagsFromINI())
+            throw std::runtime_error("This project does not read tags from ini files (Project Settings > Gameplay Tags > Import Tags From Config), so the tag cannot be saved");
 
-        // Verify the tag was added
-        FGameplayTag NewTag = TagManager.RequestGameplayTag(FName(*TagName), /*bErrorIfNotFound=*/false);
-        const bool bAdded = NewTag.IsValid();
+        // "ProjectSettings" is what older answers called the default file (Config/DefaultGameplayTags.ini)
+        if (TagSource == TEXT("ProjectSettings")) TagSource.Empty();
+        if (!TagSource.IsEmpty() && !TagSource.EndsWith(TEXT(".ini"))) TagSource += TEXT(".ini");
+        if (TagSource.Contains(TEXT("/")) || TagSource.Contains(TEXT("\\")))
+            throw std::runtime_error("source is the name of an ini file, not a path");
+
+        FModuleManager::Get().LoadModule(TEXT("GameplayTagsEditor"));
+        if (!IGameplayTagsEditorModule::IsAvailable())
+            throw std::runtime_error("The GameplayTagsEditor plugin is not enabled, so the tag cannot be saved");
+        if (!IGameplayTagsEditorModule::Get().AddNewGameplayTagToINI(TagName, TagComment, TagSource.IsEmpty() ? NAME_None : FName(*TagSource)))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The editor refused the tag '%s'. See the output log"), *TagName)));
+
+        // The editor does not say if the file could be written (a read-only file, for example): read it back
+        FString Comment, SavedTo;
+        FName SourceName;
+        bool bExplicit = false, bRestricted = false, bAllowChildren = false;
+        if (TagManager.GetTagEditorData(FName(*TagName), Comment, SourceName, bExplicit, bRestricted, bAllowChildren))
+            if (const FGameplayTagSource* Source = TagManager.FindTagSource(SourceName))
+                SavedTo = FPaths::ConvertRelativePathToFull(Source->GetConfigFileName());
+        FString Text;
+        if (SavedTo.IsEmpty() || !FFileHelper::LoadFileToString(Text, *SavedTo) || !Text.Contains(FString::Printf(TEXT("Tag=\"%s\""), *TagName)))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("The tag '%s' was not written to %s, so it will be gone when the editor closes. Is the file read-only?"),
+                *TagName, SavedTo.IsEmpty() ? TEXT("an ini file") : *SavedTo)));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("tag"),            TagName);
-        Data->SetBoolField  (TEXT("added"),          bAdded);
-        Data->SetStringField(TEXT("source"),         TagSource);
-        if (!bAdded)
-            Data->SetStringField(TEXT("note"), TEXT("Tag registration may require restarting the editor or reloading the GameplayTags module."));
+        Data->SetStringField(TEXT("tag"),      TagName);
+        Data->SetBoolField  (TEXT("added"),    true);
+        Data->SetStringField(TEXT("source"),   SourceName.ToString());
+        Data->SetStringField(TEXT("saved_to"), SavedTo);
         return SuccessWithData(Data);
     }));
 

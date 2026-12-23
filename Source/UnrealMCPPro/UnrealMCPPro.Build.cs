@@ -49,6 +49,7 @@ public class UnrealMCPPro : ModuleRules
             "Projects",
             "EnhancedInput",
             "GameplayTags",
+            "GameplayTagsEditor",   // add_gameplay_tag writes the ini
             "AudioEditor",
             // 1.1.0: real implementations for previously guidance-only tools
             "PythonScriptPlugin",   // editor Python bridge (retarget_skeleton, execute_python output)
