@@ -110,47 +110,6 @@ void FMCPEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     }));
 
     // -------------------------------------------------------------------------
-    // get_output_log
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("get_output_log"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        const int32  Count  = GetInt(Params, TEXT("count"),  50);
-        const FString Filter = GetStr(Params, TEXT("filter"), TEXT(""));
-
-        // FMessageLog::Messages() is private in UE 5.7; read from the log file instead.
-        TArray<TSharedPtr<FJsonValue>> LogArr;
-
-        FString LogFilePath = FPaths::ProjectLogDir() / (FString(FApp::GetProjectName()) + TEXT(".log"));
-        FPaths::MakeStandardFilename(LogFilePath);
-
-        if (FPaths::FileExists(LogFilePath))
-        {
-            TArray<FString> AllLines;
-            FFileHelper::LoadFileToStringArray(AllLines, *LogFilePath);
-
-            const int32 Start = FMath::Max(0, AllLines.Num() - Count);
-            for (int32 i = Start; i < AllLines.Num(); ++i)
-            {
-                const FString& Line = AllLines[i];
-                if (!Filter.IsEmpty() && !Line.Contains(Filter, ESearchCase::IgnoreCase))
-                    continue;
-
-                TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
-                Entry->SetStringField(TEXT("message"), Line);
-                LogArr.Add(MakeShared<FJsonValueObject>(Entry));
-            }
-        }
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetArrayField (TEXT("entries"),  LogArr);
-        Data->SetNumberField(TEXT("count"),    (double)LogArr.Num());
-        Data->SetStringField(TEXT("log_file"), LogFilePath);
-        Data->SetStringField(TEXT("note"),     TEXT("Log entries read from project log file."));
-        return SuccessWithData(Data);
-    }));
-
-    // -------------------------------------------------------------------------
     // focus_viewport
     // -------------------------------------------------------------------------
     Router->Register(TEXT("focus_viewport"), FMCPCommandHandler::CreateLambda(

@@ -8,11 +8,46 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/App.h"
+#include "HAL/PlatformOutputDevices.h"
 #include "Algo/Reverse.h"
 #include <stdexcept>
 
 // GAverageFPS is updated each frame by the engine's tick
 extern ENGINE_API float GAverageFPS;
+
+/** The last Count lines of this editor's log that contain Filter, oldest first. */
+static TSharedPtr<FJsonObject> ReadLog(int32 Count, const FString& Filter)
+{
+    if (Count <= 0) throw std::runtime_error("count must be 1 or more");
+    if (GLog) GLog->Flush();
+
+    // The real file: -log=Name and a second editor of the same project write elsewhere than <Project>.log
+    const FString LogFilePath = FPaths::ConvertRelativePathToFull(FPlatformOutputDevices::GetAbsoluteLogFilename());
+
+    // The editor holds the file open for writing, so without FILEREAD_AllowWrite Windows refuses to open it
+    FString Text;
+    if (!FFileHelper::LoadFileToString(Text, *LogFilePath, FFileHelper::EHashOptions::None, FILEREAD_AllowWrite))
+        throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Could not read the log file %s (is logging switched off with -NoLog?)"), *LogFilePath)));
+    TArray<FString> All;
+    Text.ParseIntoArrayLines(All);
+
+    TArray<TSharedPtr<FJsonValue>> Lines;
+    int32 Matched = 0;
+    for (int32 i = All.Num() - 1; i >= 0; --i)
+    {
+        if (!Filter.IsEmpty() && !All[i].Contains(Filter, ESearchCase::IgnoreCase)) continue;
+        if (++Matched <= Count) Lines.Add(MakeShared<FJsonValueString>(All[i]));
+    }
+    Algo::Reverse(Lines);
+
+    TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+    Data->SetArrayField (TEXT("lines"), Lines);
+    Data->SetNumberField(TEXT("count"), (double)Lines.Num());
+    Data->SetNumberField(TEXT("matching_lines"), (double)Matched);
+    Data->SetNumberField(TEXT("scanned_lines"), (double)All.Num());
+    Data->SetStringField(TEXT("log_file"), LogFilePath);
+    return Data;
+}
 
 void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -22,62 +57,7 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_console_log"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        const int32   Count    = GetInt(Params, TEXT("count"),    100);
-        const FString Category = GetStr(Params, TEXT("category"), TEXT(""));
-
-        // Read from GLog's stored output if available
-        // We expose the last N lines from the in-memory ring buffer
-        TArray<TSharedPtr<FJsonValue>> LineArr;
-
-        // Use the static log output device
-        if (GLog)
-        {
-            // Flush to get most-recent entries
-            GLog->Flush();
-        }
-
-        // Pull lines from engine's OutputLogModule if loaded
-        // Fallback: return info about log location
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-
-        // Try to get log file path
-        FString LogFilePath = FPaths::ProjectLogDir() / (FString(FApp::GetProjectName()) + TEXT(".log"));
-        FPaths::MakeStandardFilename(LogFilePath);
-
-        if (FPaths::FileExists(LogFilePath))
-        {
-            TArray<FString> AllLines;
-            FFileHelper::LoadFileToStringArray(AllLines, *LogFilePath);
-
-            // Filter by category if needed
-            TArray<FString> Filtered;
-            for (int32 i = AllLines.Num() - 1; i >= 0 && Filtered.Num() < Count; --i)
-            {
-                const FString& Line = AllLines[i];
-                if (Category.IsEmpty() || Line.Contains(Category, ESearchCase::IgnoreCase))
-                {
-                    Filtered.Add(Line);
-                }
-            }
-
-            // Reverse so oldest first
-            Algo::Reverse(Filtered);
-
-            for (const FString& L : Filtered)
-                LineArr.Add(MakeShared<FJsonValueString>(L));
-
-            Data->SetStringField(TEXT("log_file"), LogFilePath);
-        }
-        else
-        {
-            // Log file not available — at least report the path
-            Data->SetStringField(TEXT("log_file"), LogFilePath);
-            Data->SetStringField(TEXT("note"),     TEXT("Log file not found. The editor log is typically in ProjectDir/Saved/Logs/"));
-        }
-
-        Data->SetArrayField (TEXT("lines"), LineArr);
-        Data->SetNumberField(TEXT("count"), (double)LineArr.Num());
-        return SuccessWithData(Data);
+        return SuccessWithData(ReadLog(GetInt(Params, TEXT("count"), 100), GetStr(Params, TEXT("category"), TEXT(""))));
     }));
 
     // -------------------------------------------------------------------------
@@ -190,32 +170,12 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     }));
 
     // -------------------------------------------------------------------------
-    // get_output_log  (alias / convenience)
+    // get_output_log
     // -------------------------------------------------------------------------
     Router->Register(TEXT("get_output_log"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        const int32 Count = GetInt(Params, TEXT("count"), 200);
-
-        TArray<TSharedPtr<FJsonValue>> LineArr;
-        FString LogFilePath = FPaths::ProjectLogDir() / (FString(FApp::GetProjectName()) + TEXT(".log"));
-        FPaths::MakeStandardFilename(LogFilePath);
-
-        if (FPaths::FileExists(LogFilePath))
-        {
-            TArray<FString> AllLines;
-            FFileHelper::LoadFileToStringArray(AllLines, *LogFilePath);
-
-            const int32 Start = FMath::Max(0, AllLines.Num() - Count);
-            for (int32 i = Start; i < AllLines.Num(); ++i)
-                LineArr.Add(MakeShared<FJsonValueString>(AllLines[i]));
-        }
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetArrayField (TEXT("lines"), LineArr);
-        Data->SetNumberField(TEXT("count"), (double)LineArr.Num());
-        Data->SetStringField(TEXT("log_file"), LogFilePath);
-        return SuccessWithData(Data);
+        return SuccessWithData(ReadLog(GetInt(Params, TEXT("count"), 50), GetStr(Params, TEXT("filter"), TEXT(""))));
     }));
 
     // -------------------------------------------------------------------------
