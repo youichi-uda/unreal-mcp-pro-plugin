@@ -205,10 +205,37 @@ namespace MCPBPGraph
         N->NodePosX = 0; N->NodePosY = MaxY + 250;
     }
 
-    static void Link(UEdGraph* G, UEdGraphPin* A, UEdGraphPin* B, const TCHAR* What)
+    static FString PinId(const UEdGraphPin* P) { return NodeId(P->GetOwningNode()) + TEXT(".") + P->PinName.ToString(); }
+
+    /** Connects A and B. An exec output and a data input hold one link only: the names of the links this cut are returned. */
+    static TArray<FString> Link(UEdGraph* G, UEdGraphPin* A, UEdGraphPin* B, const TCHAR* What)
     {
-        if (!A || !B || !G->GetSchema()->TryCreateConnection(A, B))
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Could not connect %s (incompatible or missing pins)"), What)));
+        if (!A || !B)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Could not connect %s (missing pins)"), What)));
+        TArray<TPair<FString, FString>> Old;
+        for (UEdGraphPin* End : { A, B })
+            for (UEdGraphPin* L : End->LinkedTo)
+                if (L && L != A && L != B && L->GetOwningNode()) Old.Emplace(PinId(End), PinId(L));
+        if (!G->GetSchema()->TryCreateConnection(A, B))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Could not connect %s: %s"), What, *G->GetSchema()->CanCreateConnection(A, B).Message.ToString())));
+        TArray<FString> Cut;
+        for (const auto& O : Old)
+        {
+            bool bStill = false;
+            for (UEdGraphPin* End : { A, B })
+                if (PinId(End) == O.Key)
+                    for (UEdGraphPin* L : End->LinkedTo) bStill |= L && L->GetOwningNode() && PinId(L) == O.Value;
+            if (!bStill) Cut.Add(O.Key + TEXT(" - ") + O.Value);
+        }
+        return Cut;
+    }
+
+    static void AddCutLinks(const TSharedPtr<FJsonObject>& Data, const TArray<FString>& Cut)
+    {
+        if (!Cut.Num()) return;
+        TArray<TSharedPtr<FJsonValue>> Arr;
+        for (const FString& S : Cut) Arr.Add(MakeShared<FJsonValueString>(S));
+        Data->SetArrayField(TEXT("broken_links"), Arr);
     }
 }
 
@@ -692,6 +719,12 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UFunction* Fn = ResolveFunction(GetStr(Params, TEXT("function")), BP->SkeletonGeneratedClass, TargetProp ? TargetProp->PropertyClass.Get() : nullptr);
 
         UEdGraphNode* Prev = HasParam(Params, TEXT("exec_from")) ? FindNode(G, GetStr(Params, TEXT("exec_from"))) : nullptr;
+        UEdGraphPin* Out = nullptr;
+        if (Prev)
+        {
+            Out = HasParam(Params, TEXT("exec_pin")) ? FindPin(Prev, GetStr(Params, TEXT("exec_pin")), EGPD_Output) : ExecOut(Prev);
+            if (!Out) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no such exec output. Nothing was added"), *NodeId(Prev))));
+        }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBPCall", "MCP Add Blueprint Function Node"));
         BP->Modify(); G->Modify();
@@ -701,6 +734,11 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         PlaceAfter(G, Call, Prev, GetStr(Params, TEXT("position")));
         Creator.Finalize();
 
+        // A call that fails half way must not leave its nodes behind: a retry would add them again
+        TArray<UEdGraphNode*> Added = { Call };
+        TArray<FString> Cut;
+        try
+        {
         if (TargetProp)
         {
             FGraphNodeCreator<UK2Node_VariableGet> GetCreator(*G);
@@ -708,24 +746,35 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Get->VariableReference.SetSelfMember(TargetProp->GetFName());
             Get->NodePosX = Call->NodePosX - 200; Get->NodePosY = Call->NodePosY + 160;
             GetCreator.Finalize();
+            Added.Add(Get);
             UEdGraphPin* SelfPin = Call->FindPin(UEdGraphSchema_K2::PN_Self);
             UEdGraphPin* ValPin = nullptr;
             for (UEdGraphPin* P : Get->Pins) if (P && P->Direction == EGPD_Output) { ValPin = P; break; }
             Link(G, ValPin, SelfPin, TEXT("the target to the call"));
         }
+        const TSharedPtr<FJsonObject>* Pins = nullptr;
+        if (Params->TryGetObjectField(TEXT("pins"), Pins) && Pins) SetPinDefaults(Call, *Pins);
+        // Last, because it is the only step that changes what was there before
         if (Prev)
         {
             UEdGraphPin* In = ExecIn(Call);
             if (!In) throw std::runtime_error("This function is pure (no exec pin); connect its output with connect_blueprint_pins instead of exec_from");
-            UEdGraphPin* Out = HasParam(Params, TEXT("exec_pin")) ? FindPin(Prev, GetStr(Params, TEXT("exec_pin")), EGPD_Output) : ExecOut(Prev);
-            if (Out) Out->BreakAllPinLinks();
-            Link(G, Out, In, TEXT("exec_from"));
+            UEdGraphPin* Next = Out->LinkedTo.Num() ? Out->LinkedTo[0] : nullptr;
+            Cut = Link(G, Out, In, TEXT("exec_from"));
+            // What followed exec_from now follows the new node
+            if (UEdGraphPin* Then = Next ? ExecOut(Call) : nullptr)
+                if (G->GetSchema()->TryCreateConnection(Then, Next)) Cut.Reset();
         }
-        const TSharedPtr<FJsonObject>* Pins = nullptr;
-        if (Params->TryGetObjectField(TEXT("pins"), Pins) && Pins) SetPinDefaults(Call, *Pins);
+        }
+        catch (...)
+        {
+            for (UEdGraphNode* N : Added) FBlueprintEditorUtils::RemoveNode(BP, N, true);
+            throw;
+        }
 
         FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
         TSharedPtr<FJsonObject> Data = DescribeNode(Call);
+        AddCutLinks(Data, Cut);
         Data->SetStringField(TEXT("function"), Fn->GetOuterUClass()->GetName() + TEXT(".") + Fn->GetName());
         return SuccessWithData(Data);
     }));
@@ -750,11 +799,12 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!B) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Input pin '%s' not found on %s"), *ToPin, *NodeId(To))));
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "ConnectBPPins", "MCP Connect Blueprint Pins"));
         BP->Modify(); G->Modify();
-        Link(G, A, B, TEXT("the pins"));
+        const TArray<FString> Cut = Link(G, A, B, TEXT("the pins"));
         FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("from"), NodeId(From) + TEXT(".") + A->PinName.ToString());
         Data->SetStringField(TEXT("to"),   NodeId(To) + TEXT(".") + B->PinName.ToString());
+        AddCutLinks(Data, Cut);
         return SuccessWithData(Data);
     }));
 
