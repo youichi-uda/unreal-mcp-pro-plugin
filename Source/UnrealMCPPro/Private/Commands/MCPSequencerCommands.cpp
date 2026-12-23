@@ -1,4 +1,5 @@
 #include "Commands/MCPSequencerCommands.h"
+#include "MCPPropertyUtils.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "ScopedTransaction.h"
@@ -152,7 +153,7 @@ void FMCPSequencerCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateLevelSeq", "MCP Create Level Sequence"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, ULevelSequence::StaticClass(), SequenceFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(ULevelSequence::StaticClass(), AssetName, AssetPath, SequenceFactory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create level sequence: %s"), *AssetName)));
 

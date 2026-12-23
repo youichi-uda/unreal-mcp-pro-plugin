@@ -1,4 +1,5 @@
 #include "Commands/MCPMaterialEditorCommands.h"
+#include "MCPPropertyUtils.h"
 #include "Editor.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpression.h"
@@ -315,12 +316,10 @@ void FMCPMaterialEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
         UMaterialFunctionFactoryNew* Factory = NewObject<UMaterialFunctionFactoryNew>();
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateMatFunc", "MCP Create Material Function"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UMaterialFunction::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UMaterialFunction::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create material function: %s"), *AssetName)));
 

@@ -142,7 +142,7 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateBT", "MCP Create Behavior Tree"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UBehaviorTree::StaticClass(), BTFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UBehaviorTree::StaticClass(), AssetName, AssetPath, BTFactory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create BehaviorTree: %s"), *AssetName)));
 
@@ -174,7 +174,7 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateBB", "MCP Create Blackboard"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UBlackboardData::StaticClass(), BBFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UBlackboardData::StaticClass(), AssetName, AssetPath, BBFactory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create Blackboard: %s"), *AssetName)));
 

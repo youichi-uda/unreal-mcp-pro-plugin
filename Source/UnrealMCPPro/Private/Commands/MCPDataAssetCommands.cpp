@@ -1,4 +1,5 @@
 #include "Commands/MCPDataAssetCommands.h"
+#include "MCPPropertyUtils.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "ScopedTransaction.h"
@@ -43,12 +44,11 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 RowStruct = LoadObject<UScriptStruct>(nullptr, *RowStructPath);
         }
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
         UDataTableFactory* Factory = NewObject<UDataTableFactory>();
         Factory->Struct = RowStruct; // May be null; editor will prompt
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateDT", "MCP Create Data Table"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UDataTable::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UDataTable::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create DataTable: %s"), *AssetName)));
 
@@ -198,12 +198,11 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                     TEXT("Unknown or invalid data asset class: %s"), *DataAssetClass)));
         }
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
         UDataAssetFactory* Factory = NewObject<UDataAssetFactory>();
         Factory->DataAssetClass = DAClass;
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateDataAsset", "MCP Create Data Asset"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, DAClass, Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(DAClass, AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create DataAsset: %s"), *AssetName)));
 
@@ -224,8 +223,6 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString CurveType  = GetStr(Params, TEXT("curve_type"), TEXT("Float"));
 
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
-
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
 
         UClass* CurveClass = nullptr;
         UFactory* CurveFactory = nullptr;
@@ -254,7 +251,7 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateCurve", "MCP Create Curve"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, CurveClass, CurveFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(CurveClass, AssetName, AssetPath, CurveFactory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create Curve asset: %s"), *AssetName)));
 

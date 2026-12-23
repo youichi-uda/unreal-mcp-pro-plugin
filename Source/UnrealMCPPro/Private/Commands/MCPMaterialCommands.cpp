@@ -1,4 +1,5 @@
 #include "Commands/MCPMaterialCommands.h"
+#include "MCPPropertyUtils.h"
 #include "Editor.h"
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
@@ -32,10 +33,9 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (AssetPath.IsEmpty()) throw std::runtime_error("asset_path is required");
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
         UMaterialFactoryNew* Factory = NewObject<UMaterialFactoryNew>();
 
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UMaterial::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UMaterial::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset) throw std::runtime_error("CreateAsset returned null for Material");
 
         UMaterial* Mat = CastChecked<UMaterial>(NewAsset);
@@ -126,11 +126,10 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (!ParentMat) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Parent material not found: %s"), *ParentPath)));
         }
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
         UMaterialInstanceConstantFactoryNew* Factory = NewObject<UMaterialInstanceConstantFactoryNew>();
         Factory->InitialParent = ParentMat;
 
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UMaterialInstanceConstant::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UMaterialInstanceConstant::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset) throw std::runtime_error("CreateAsset returned null for MaterialInstanceConstant");
 
         UMaterialInstanceConstant* MIC = CastChecked<UMaterialInstanceConstant>(NewAsset);

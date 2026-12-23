@@ -1,4 +1,5 @@
 #include "Commands/MCPAnimationCommands.h"
+#include "MCPPropertyUtils.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "ScopedTransaction.h"
@@ -143,8 +144,6 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         // Optionally load parent class
         const FString ParentClassPath = GetStr(Params, TEXT("parent_class"), TEXT(""));
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
         UAnimBlueprintFactory* Factory = NewObject<UAnimBlueprintFactory>();
         Factory->TargetSkeleton = Skeleton;
         Factory->BlueprintType  = BPTYPE_Normal;
@@ -155,7 +154,7 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (ParentClass) Factory->ParentClass = ParentClass;
         }
 
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UAnimBlueprint::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UAnimBlueprint::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error("CreateAsset returned null for AnimBlueprint");
 
@@ -257,12 +256,10 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
                 TEXT("AnimSequence not found: %s"), *AnimationPath)));
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
         UAnimMontageFactory* Factory = NewObject<UAnimMontageFactory>();
         Factory->SourceAnimation = SourceAnim;
 
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UAnimMontage::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UAnimMontage::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error("CreateAsset returned null for AnimMontage");
 
@@ -311,13 +308,11 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
                 TEXT("Skeleton not found: %s"), *SkeletonPath)));
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
         // Use 2D blend space factory (BlendSpaceFactoryNew creates UBlendSpace)
         UBlendSpaceFactoryNew* Factory = NewObject<UBlendSpaceFactoryNew>();
         Factory->TargetSkeleton = Skeleton;
 
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UBlendSpace::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UBlendSpace::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error("CreateAsset returned null for BlendSpace");
 

@@ -1,4 +1,5 @@
 #include "Commands/MCPInputCommands.h"
+#include "MCPPropertyUtils.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "ScopedTransaction.h"
@@ -38,7 +39,7 @@ void FMCPInputCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateInputAction", "MCP Create Input Action"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UInputAction::StaticClass(), IAFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UInputAction::StaticClass(), AssetName, AssetPath, IAFactory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create InputAction: %s"), *AssetName)));
 
@@ -87,7 +88,7 @@ void FMCPInputCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateIMC", "MCP Create Input Mapping Context"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UInputMappingContext::StaticClass(), IMCFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UInputMappingContext::StaticClass(), AssetName, AssetPath, IMCFactory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create InputMappingContext: %s"), *AssetName)));
 

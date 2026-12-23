@@ -1,4 +1,5 @@
 #include "Commands/MCPGameplayCommands.h"
+#include "MCPPropertyUtils.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "ScopedTransaction.h"
@@ -37,13 +38,11 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!GAClass)
             throw std::runtime_error("GameplayAbility class not found. Ensure the GameplayAbilities plugin is enabled in your project.");
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
         UBlueprintFactory* Factory = NewObject<UBlueprintFactory>();
         Factory->ParentClass = GAClass;
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateGA", "MCP Create Gameplay Ability"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UBlueprint::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UBlueprint::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create Gameplay Ability Blueprint: %s"), *AssetName)));
 
@@ -68,13 +67,11 @@ void FMCPGameplayCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!GEClass)
             throw std::runtime_error("GameplayEffect class not found. Ensure the GameplayAbilities plugin is enabled in your project.");
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
         UBlueprintFactory* Factory = NewObject<UBlueprintFactory>();
         Factory->ParentClass = GEClass;
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateGE", "MCP Create Gameplay Effect"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UBlueprint::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UBlueprint::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create Gameplay Effect Blueprint: %s"), *AssetName)));
 

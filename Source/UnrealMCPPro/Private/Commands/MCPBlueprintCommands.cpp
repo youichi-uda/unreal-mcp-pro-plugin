@@ -1,4 +1,5 @@
 #include "Commands/MCPBlueprintCommands.h"
+#include "MCPPropertyUtils.h"
 #include "Editor.h"
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
@@ -285,12 +286,10 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             }
         }
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-
         UBlueprintFactory* Factory = NewObject<UBlueprintFactory>();
         Factory->ParentClass = Parent;
 
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UBlueprint::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UBlueprint::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset) throw std::runtime_error("CreateAsset returned null for Blueprint");
 
         UBlueprint* BP = CastChecked<UBlueprint>(NewAsset);

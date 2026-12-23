@@ -47,7 +47,7 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateWidgetBP", "MCP Create Widget Blueprint"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, UWidgetBlueprint::StaticClass(), WBFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UWidgetBlueprint::StaticClass(), AssetName, AssetPath, WBFactory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create Widget Blueprint: %s"), *AssetName)));
 

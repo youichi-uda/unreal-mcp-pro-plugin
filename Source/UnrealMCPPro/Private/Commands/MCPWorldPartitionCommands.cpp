@@ -1,4 +1,5 @@
 #include "Commands/MCPWorldPartitionCommands.h"
+#include "MCPPropertyUtils.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "Engine/World.h"
@@ -121,7 +122,7 @@ void FMCPWorldPartitionCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             }
         }
 
-        UObject* NewAsset = AssetTools.CreateAsset(LayerName, AssetPath, UDataLayerAsset::StaticClass(), DLFactory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(UDataLayerAsset::StaticClass(), LayerName, AssetPath, DLFactory);
 
         if (!NewAsset)
             throw std::runtime_error("Failed to create the DataLayerAsset (does an asset with that name already exist?)");

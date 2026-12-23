@@ -69,11 +69,10 @@ void FMCPAudioCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
         USoundCueFactoryNew* Factory = NewObject<USoundCueFactoryNew>();
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "CreateSoundCue", "MCP Create Sound Cue"));
-        UObject* NewAsset = AssetTools.CreateAsset(AssetName, AssetPath, USoundCue::StaticClass(), Factory);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(USoundCue::StaticClass(), AssetName, AssetPath, Factory);
         if (!NewAsset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create SoundCue: %s"), *AssetName)));
 

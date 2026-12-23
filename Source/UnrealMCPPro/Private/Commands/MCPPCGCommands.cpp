@@ -144,10 +144,9 @@ void FMCPPCGCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         FScopedTransaction Transaction(NSLOCTEXT("MCPPCG", "CreateGraph", "MCP Create PCG Graph"));
 
-        IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
         UClass* PCGGraphClass = MCPPCGHelper::GetPCGGraphClass();
 
-        UObject* NewAsset = AssetTools.CreateAsset(GraphName, PackagePath, PCGGraphClass, nullptr);
+        UObject* NewAsset = MCPPropertyUtils::CreateAsset(PCGGraphClass, GraphName, PackagePath, nullptr);
         if (!NewAsset) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to create PCG graph: %s"), *GraphName)));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
