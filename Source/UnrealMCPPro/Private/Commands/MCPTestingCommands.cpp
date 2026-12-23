@@ -7,12 +7,47 @@
 #include "IAutomationControllerManager.h"
 #include "IAutomationReport.h"
 #include "Misc/Paths.h"
+#include "Containers/Ticker.h"
+#include "CoreGlobals.h"
 #include "FileHelpers.h"
 #include <stdexcept>
 
 // Module-level cache for the most recent test run
 static FAutomationTestExecutionInfo GLastTestExecInfo;
 static FString GLastTestRunName;
+static bool GTestRunning = false;       // started here, latent commands still to do
+static bool GHaveTestResult = false;    // GLastTestExecInfo comes from a test that ran to its end
+static bool GLastTestPassed = false;
+
+static void FinishTest()
+{
+    GTestRunning = false;
+    // Somebody else (the Session Frontend) may have stopped our test in the meantime
+    if (!GIsAutomationTesting) return;
+    GLastTestPassed = FAutomationTestFramework::Get().StopTest(GLastTestExecInfo);
+    GHaveTestResult = true;
+}
+
+static void AddTestResult(const TSharedPtr<FJsonObject>& Data)
+{
+    Data->SetBoolField(TEXT("running"), GTestRunning);
+    Data->SetBoolField(TEXT("finished"), GHaveTestResult);
+    if (!GHaveTestResult) return;   // no numbers: "0 errors" would read as passed
+
+    Data->SetBoolField  (TEXT("passed"),        GLastTestPassed);
+    Data->SetNumberField(TEXT("error_count"),   (double)GLastTestExecInfo.GetErrorTotal());
+    Data->SetNumberField(TEXT("warning_count"), (double)GLastTestExecInfo.GetWarningTotal());
+    TArray<TSharedPtr<FJsonValue>> EntryArr;
+    for (const FAutomationExecutionEntry& Entry : GLastTestExecInfo.GetEntries())
+    {
+        TSharedPtr<FJsonObject> E = MakeShared<FJsonObject>();
+        E->SetStringField(TEXT("message"),  Entry.Event.Message);
+        E->SetStringField(TEXT("filename"), Entry.Filename);
+        E->SetNumberField(TEXT("line"),     (double)Entry.LineNumber);
+        EntryArr.Add(MakeShared<FJsonValueObject>(E));
+    }
+    Data->SetArrayField(TEXT("entries"), EntryArr);
+}
 
 void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -80,38 +115,43 @@ void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!bFound)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Test not found: %s"), *TestName)));
 
+        if (GTestRunning)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Test '%s' is still running; see get_test_results"), *GLastTestRunName)));
+        if (GIsAutomationTesting)
+            throw std::runtime_error("Another automation test is running (Session Frontend?). Wait until it ends");
+
         GLastTestRunName = FullTestPath;
         GLastTestExecInfo = FAutomationTestExecutionInfo();
+        GHaveTestResult = false;
 
-        // Start the test synchronously using the framework
         Framework.StartTestByName(FullTestPath, 0);
+        // The framework only logs why it does not start a test (Play In Editor, a slow task)
+        if (!GIsAutomationTesting)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Test '%s' did not start: see the output log (tests cannot start during Play In Editor)"), *FullTestPath)));
 
-        // Stop and collect results
-        bool bPassed = false;
-        const bool bStopped = Framework.StopTest(GLastTestExecInfo);
-        if (bStopped)
+        // Tests that open maps, wait or play leave latent commands, which need further frames.
+        // StopTest() asserts, that is, takes the editor down, while there are any.
+        if (Framework.ExecuteLatentCommands())
         {
-            bPassed = (GLastTestExecInfo.GetErrorTotal() == 0);
+            FinishTest();
+        }
+        else
+        {
+            GTestRunning = true;
+            FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) -> bool
+            {
+                if (GIsAutomationTesting && !FAutomationTestFramework::Get().ExecuteLatentCommands())
+                    return true;   // again next frame
+                FinishTest();
+                return false;
+            }));
         }
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("test_name"),    FullTestPath);
-        Data->SetBoolField  (TEXT("started"),      true);
-        Data->SetBoolField  (TEXT("stopped"),      bStopped);
-        Data->SetBoolField  (TEXT("passed"),       bPassed);
-        Data->SetNumberField(TEXT("error_count"),  (double)GLastTestExecInfo.GetErrorTotal());
-        Data->SetNumberField(TEXT("warning_count"),(double)GLastTestExecInfo.GetWarningTotal());
-
-        TArray<TSharedPtr<FJsonValue>> EntryArr;
-        for (const FAutomationExecutionEntry& Entry : GLastTestExecInfo.GetEntries())
-        {
-            TSharedPtr<FJsonObject> E = MakeShared<FJsonObject>();
-            E->SetStringField(TEXT("message"),  Entry.Event.Message);
-            E->SetStringField(TEXT("filename"), Entry.Filename);
-            E->SetNumberField(TEXT("line"),     (double)Entry.LineNumber);
-            EntryArr.Add(MakeShared<FJsonValueObject>(E));
-        }
-        Data->SetArrayField(TEXT("entries"), EntryArr);
+        Data->SetStringField(TEXT("test_name"), FullTestPath);
+        AddTestResult(Data);
+        if (GTestRunning)
+            Data->SetStringField(TEXT("note"), TEXT("The test goes on over the next frames. Call get_test_results until finished is true."));
 
         return SuccessWithData(Data);
     }));
@@ -122,23 +162,11 @@ void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_test_results"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        TArray<TSharedPtr<FJsonValue>> EntryArr;
-        for (const FAutomationExecutionEntry& Entry : GLastTestExecInfo.GetEntries())
-        {
-            TSharedPtr<FJsonObject> E = MakeShared<FJsonObject>();
-            E->SetStringField(TEXT("message"),  Entry.Event.Message);
-            E->SetStringField(TEXT("filename"), Entry.Filename);
-            E->SetNumberField(TEXT("line"),     (double)Entry.LineNumber);
-            EntryArr.Add(MakeShared<FJsonValueObject>(E));
-        }
-
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("last_test"),    GLastTestRunName);
-        Data->SetNumberField(TEXT("error_count"),  (double)GLastTestExecInfo.GetErrorTotal());
-        Data->SetNumberField(TEXT("warning_count"),(double)GLastTestExecInfo.GetWarningTotal());
-        Data->SetBoolField  (TEXT("has_errors"),   GLastTestExecInfo.GetErrorTotal() > 0);
-        Data->SetArrayField (TEXT("entries"),      EntryArr);
-        Data->SetNumberField(TEXT("entry_count"),  (double)EntryArr.Num());
+        Data->SetStringField(TEXT("last_test"), GLastTestRunName);
+        AddTestResult(Data);
+        if (GLastTestRunName.IsEmpty())
+            Data->SetStringField(TEXT("note"), TEXT("No test was run with run_automation_test in this session."));
 
         // If the automation controller module is loaded, expose any pending reports
         if (FModuleManager::Get().IsModuleLoaded(TEXT("AutomationController")))
