@@ -130,13 +130,20 @@ void FMCPProjectCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         // "do not save", and Flush() still returns true. This call edits the file and keeps its other lines.
         const bool bSet = GConfig->SetInSectionOfStaticLayer(*Section, FName(*Key), Value, GConfig->GetConfigFilename(*Type),
             FString::Printf(TEXT("/Config/Default%s.ini"), *Type), /*bWriteFile=*/true);
+        if (!bSet)
+        {
+            // The engine has not loaded this file: it is new, or belongs to a plugin
+            FConfigFile One;
+            One.SetString(*Section, *Key, *Value);
+            One.UpdateSinglePropertyInSection(*ResolvedIni, *Key, *Section);
+        }
 
         // Believe the disk only
         FConfigFile OnDisk;
         if (FPaths::FileExists(ResolvedIni)) OnDisk.Read(ResolvedIni);
         FString Now;
         const bool bThere = OnDisk.GetString(*Section, *Key, Now);
-        if (!bSet || !bThere || Now != Value)
+        if (!bThere || Now != Value)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s was not written: it has %s for [%s] %s (is the file read-only or not checked out?)"),
                 *ResolvedIni, bThere ? *(TEXT("'") + Now + TEXT("'")) : TEXT("no value"), *Section, *Key)));
 
