@@ -117,6 +117,7 @@ void FUnrealMCPProModule::ShutdownModule()
         WebSocketClient.Reset();
     }
     FMCPTestingCommands::Shutdown();
+    FMCPEditorCommands::Shutdown();
     CommandRouter.Reset();
 
     UE_LOG(LogTemp, Log, TEXT("[MCP] UnrealMCPPro plugin shut down"));

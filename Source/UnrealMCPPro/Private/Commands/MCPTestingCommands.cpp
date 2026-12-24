@@ -1,4 +1,5 @@
 #include "Commands/MCPTestingCommands.h"
+#include "Commands/MCPEditorCommands.h"
 #include "MCPCommandRouter.h"
 #include "Editor.h"
 #include "Engine/World.h"
@@ -237,6 +238,7 @@ void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         FRequestPlaySessionParams PIEParams;
         PIEParams.WorldType = EPlaySessionWorldType::PlayInEditor;
+        FMCPEditorCommands::KeepNextPlaySessionTicking();
         GEditor->RequestPlaySession(PIEParams);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();

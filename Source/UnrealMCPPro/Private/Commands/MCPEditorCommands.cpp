@@ -14,7 +14,55 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "MCPTypeParser.h"
+#include "Application/ThrottleManager.h"
 #include <stdexcept>
+
+// The editor does not tick the game at all while a Slate widget asks for a responsive UI. The Content Drawer, which an
+// import opens, asks for it until its opening animation has been painted. In a minimized editor, or one without a
+// window, nothing is painted: the game would stand still at time 0 for good. So a session that a tool starts does not wait for that.
+namespace
+{
+    bool bKeepNextTicking = false;
+    bool bThrottleDisabled = false;
+    FDelegateHandle PostPIEStartedHandle, EndPIEHandle, CancelPIEHandle;
+
+    void AllowThrottleAgain()
+    {
+        if (bThrottleDisabled)
+        {
+            bThrottleDisabled = false;
+            FSlateThrottleManager::Get().DisableThrottle(false);
+        }
+    }
+}
+
+void FMCPEditorCommands::KeepNextPlaySessionTicking()
+{
+    bKeepNextTicking = true;
+    if (PostPIEStartedHandle.IsValid()) return;
+
+    PostPIEStartedHandle = FEditorDelegates::PostPIEStarted.AddLambda([](bool)
+    {
+        if (bKeepNextTicking && !bThrottleDisabled)
+        {
+            bThrottleDisabled = true;
+            FSlateThrottleManager::Get().DisableThrottle(true);
+        }
+        bKeepNextTicking = false;
+    });
+    EndPIEHandle = FEditorDelegates::EndPIE.AddLambda([](bool) { AllowThrottleAgain(); });
+    CancelPIEHandle = FEditorDelegates::CancelPIE.AddLambda([]() { bKeepNextTicking = false; });
+}
+
+void FMCPEditorCommands::Shutdown()
+{
+    FEditorDelegates::PostPIEStarted.Remove(PostPIEStartedHandle);
+    FEditorDelegates::EndPIE.Remove(EndPIEHandle);
+    FEditorDelegates::CancelPIE.Remove(CancelPIEHandle);
+    PostPIEStartedHandle.Reset(); EndPIEHandle.Reset(); CancelPIEHandle.Reset();
+    bKeepNextTicking = false;
+    AllowThrottleAgain();
+}
 
 void FMCPEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -44,6 +92,7 @@ void FMCPEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         // Default: play in selected viewport (SessionDestination defaults to InProcess)
 
+        if (Mode != TEXT("MobilePreview")) KeepNextPlaySessionTicking(); // that one is a process of its own
         GEditor->RequestPlaySession(PlayParams);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
