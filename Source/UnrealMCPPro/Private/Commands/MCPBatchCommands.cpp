@@ -283,6 +283,15 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 continue;
             }
 
+            bool bAny = false;
+            for (const TCHAR* Key : { TEXT("location"), TEXT("x"), TEXT("y"), TEXT("z"), TEXT("rotation"), TEXT("scale"), TEXT("scale_x"), TEXT("scale_y"), TEXT("scale_z") })
+                bAny |= (*EntryObj)->HasField(Key);
+            if (!bAny)
+            {
+                Errors.Add(FString::Printf(TEXT("'%s': no location, rotation or scale was given"), *Label));
+                continue;
+            }
+
             Actor->Modify();
 
             // Location

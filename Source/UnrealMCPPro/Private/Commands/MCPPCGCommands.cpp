@@ -182,6 +182,9 @@ void FMCPPCGCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UPCGNode* From = HasParam(Params, TEXT("connect_from")) ? RequireNode(Graph, GetStr(Params, TEXT("connect_from"))) : nullptr;
         UPCGNode* To   = HasParam(Params, TEXT("connect_to"))   ? RequireNode(Graph, GetStr(Params, TEXT("connect_to")))   : nullptr;
 
+        const FString Problem = MCPPropertyUtils::NewObjectProblem(SettingsClass, SettingsJson);
+        if (!Problem.IsEmpty()) throw std::runtime_error(TCHAR_TO_UTF8(*(Problem + TEXT(". No node was added"))));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCPPCG", "AddNode", "MCP Add PCG Node"));
         Graph->Modify();
 
@@ -242,10 +245,9 @@ void FMCPPCGCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             throw std::runtime_error("settings must contain at least one property");
 
         FScopedTransaction Transaction(NSLOCTEXT("MCPPCG", "SetSettings", "MCP Set PCG Settings"));
-        Graph->Modify();
         TSharedPtr<FJsonObject> Applied = MCPPropertyUtils::ApplyJson(Settings, SettingsJson);
         if (MCPPropertyUtils::HasErrors(Applied))
-            throw std::runtime_error(TCHAR_TO_UTF8(*MCPPropertyUtils::ErrorsToString(Applied)));
+            throw std::runtime_error(TCHAR_TO_UTF8(*(MCPPropertyUtils::ErrorsToString(Applied) + TEXT(". Nothing was changed"))));
         Graph->MarkPackageDirty();
 
         TSharedPtr<FJsonObject> Data = DescribeNode(Node);

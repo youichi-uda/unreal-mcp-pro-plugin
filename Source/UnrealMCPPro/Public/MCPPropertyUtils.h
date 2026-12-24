@@ -25,7 +25,7 @@ namespace MCPPropertyUtils
     bool SetPropertyFromJson(UObject* Obj, const FString& Name, const TSharedPtr<FJsonValue>& Value, FString& OutError);
 
     /**
-     * Apply every field of Values to Obj. Returns { applied: {name: exported value}, errors: [..] }.
+     * Apply every field of Values to Obj, or none if one of them cannot be read. Returns { applied: {name: exported value}, errors: [..] }.
      * Use HasErrors() to decide whether to fail the command.
      */
     TSharedPtr<FJsonObject> ApplyJson(UObject* Obj, const TSharedPtr<FJsonObject>& Values);
@@ -46,6 +46,9 @@ namespace MCPPropertyUtils
      */
     FString JsonProblem(const UStruct* Struct, const TSharedPtr<FJsonObject>& Values);
 
+    /** What ApplyJson() would answer for a new object of this class: ask before the node is made. Empty if there is nothing. */
+    FString NewObjectProblem(UClass* Class, const TSharedPtr<FJsonObject>& Values);
+
     /** Export a property value as Unreal text. */
     FString ExportValue(UObject* Obj, FProperty* Prop);
 
@@ -61,6 +64,8 @@ namespace MCPPropertyUtils
 
     /** Throws if there is an asset of this name in the folder, saved or not. */
     void RequireFreeAsset(const FString& FolderPath, const FString& Name);
+    /** The same for a file to import, also for its other meshes and animations (Name_Part). */
+    void RequireFreeImport(const FString& FolderPath, const FString& Name, const FString& File);
 
     /**
      * The name for NewObject(). NewObject() with a name that is in use rebuilds the old object in place,

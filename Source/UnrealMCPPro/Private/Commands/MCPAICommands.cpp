@@ -247,6 +247,13 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (bSubNode && Cast<UBehaviorTreeGraphNode_Root>(Parent))
             throw std::runtime_error("Decorators and services must attach to a composite or task node, not Root");
 
+        const TSharedPtr<FJsonObject>* Given = nullptr;
+        if (Params->TryGetObjectField(TEXT("properties"), Given) && Given)
+        {
+            const FString Problem = MCPPropertyUtils::NewObjectProblem(InstanceClass, *Given);
+            if (!Problem.IsEmpty()) throw std::runtime_error(TCHAR_TO_UTF8(*(Problem + TEXT(". No node was added"))));
+        }
+
         UBehaviorTreeGraphNode* NewNode = NewObject<UBehaviorTreeGraphNode>(Graph, GraphNodeClass);
         NewNode->ClassData = FGraphNodeClassData(InstanceClass, FString());
 

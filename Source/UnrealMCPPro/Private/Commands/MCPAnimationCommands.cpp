@@ -150,8 +150,7 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (!ParentClassPath.IsEmpty())
         {
-            UClass* ParentClass = LoadObject<UClass>(nullptr, *ParentClassPath);
-            if (ParentClass) Factory->ParentClass = ParentClass;
+            Factory->ParentClass = MCPPropertyUtils::RequireClass(ParentClassPath, UAnimInstance::StaticClass());
         }
 
         UObject* NewAsset = MCPPropertyUtils::CreateAsset(UAnimBlueprint::StaticClass(), AssetName, AssetPath, Factory);
@@ -374,14 +373,15 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 TEXT("Skeleton not found: %s"), *SkeletonPath)));
 
         // Here, just before the import: two calls at once both passed the server's look
-        if (!GetBool(Params, TEXT("replace_existing"), false)) MCPPropertyUtils::RequireFreeAsset(Destination, AssetName);
+        const bool bReplace = GetBool(Params, TEXT("replace_existing"), false);
+        if (!bReplace) MCPPropertyUtils::RequireFreeImport(Destination, AssetName, FilePath);
         UAssetImportTask* Task = NewObject<UAssetImportTask>();
         Task->Filename          = FilePath;
         Task->DestinationPath   = Destination;
         Task->DestinationName   = AssetName;
         Task->bSave             = true;
         Task->bAutomated        = true;
-        Task->bReplaceExisting  = true;
+        Task->bReplaceExisting  = bReplace;
 
         UFbxFactory* Factory = NewObject<UFbxFactory>();
         UFbxImportUI* ImportUI = NewObject<UFbxImportUI>(Factory);

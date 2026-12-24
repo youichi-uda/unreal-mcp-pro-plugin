@@ -356,14 +356,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
         // Build import task
         // Here, just before the import: two calls at once both passed the server's look
-        if (!GetBool(Params, TEXT("replace_existing"), false)) MCPPropertyUtils::RequireFreeAsset(Destination, AssetName);
+        const bool bReplace = GetBool(Params, TEXT("replace_existing"), false);
+        if (!bReplace) MCPPropertyUtils::RequireFreeImport(Destination, AssetName, FilePath);
         UAssetImportTask* Task = NewObject<UAssetImportTask>();
         Task->Filename          = FilePath;
         Task->DestinationPath   = Destination;
         Task->DestinationName   = AssetName;
         Task->bSave             = true;
         Task->bAutomated        = true;
-        Task->bReplaceExisting  = true;
+        Task->bReplaceExisting  = bReplace;
 
         // Configure FBX factory for static mesh
         UFbxFactory* Factory = NewObject<UFbxFactory>();

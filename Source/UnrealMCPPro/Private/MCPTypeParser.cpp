@@ -39,10 +39,9 @@ namespace MCPTypeParser
         if (Working.FindChar(TEXT('('), ParenStart))
         {
             int32 ParenEnd;
-            if (Working.FindLastChar(TEXT(')'), ParenEnd) && ParenEnd > ParenStart)
-                Working = Working.Mid(ParenStart + 1, ParenEnd - ParenStart - 1);
-            else
-                Working = Working.Mid(ParenStart + 1);
+            if (!Working.FindLastChar(TEXT(')'), ParenEnd) || ParenEnd != Working.Len() - 1)
+                CannotRead(Value, TEXT("numbers with commas between them"));
+            Working = Working.Mid(ParenStart + 1, ParenEnd - ParenStart - 1);
         }
 
         TArray<FString> Parts;
@@ -53,7 +52,7 @@ namespace MCPTypeParser
         for (const FString& Part : Parts)
         {
             double Num = 0;
-            if (!ReadNumber(Part, Num)) CannotRead(Value, TEXT("numbers with commas between them"));
+            if (!ReadNumber(Part, Num) || !FMath::IsFinite((float)Num)) CannotRead(Value, TEXT("numbers with commas between them"));
             Numbers.Add((float)Num);
         }
         return Numbers;

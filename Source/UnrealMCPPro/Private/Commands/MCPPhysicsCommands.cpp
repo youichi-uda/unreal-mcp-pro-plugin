@@ -199,6 +199,18 @@ void FMCPPhysicsCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (PrimComps.Num() == 0)
             throw std::runtime_error("Actor has no PrimitiveComponents");
 
+        // The component takes any name, and then has no preset at all
+        FCollisionResponseTemplate Known;
+        if (FName(*Preset) != UCollisionProfile::CustomCollisionProfileName && !UCollisionProfile::Get()->GetProfileTemplate(FName(*Preset), Known))
+        {
+            TArray<TSharedPtr<FName>> Names;
+            UCollisionProfile::GetProfileNames(Names);
+            TArray<FString> List;
+            for (const TSharedPtr<FName>& N : Names) if (N.IsValid()) List.Add(N->ToString());
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("There is no collision preset '%s'. There are: %s. Nothing was changed"),
+                *Preset, *FString::Join(List, TEXT(", ")).Left(2000))));
+        }
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetCollisionPreset", "MCP Set Collision Preset"));
         Actor->Modify();
 

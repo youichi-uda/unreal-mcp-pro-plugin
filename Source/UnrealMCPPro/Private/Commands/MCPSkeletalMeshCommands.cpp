@@ -161,14 +161,17 @@ void FMCPSkeletalMeshCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         // Here, just before the import: two calls at once both passed the server's look
-        if (!GetBool(Params, TEXT("replace_existing"), false)) MCPPropertyUtils::RequireFreeAsset(Destination, AssetName);
+        const bool bReplace = GetBool(Params, TEXT("replace_existing"), false);
+        if (!bReplace) MCPPropertyUtils::RequireFreeImport(Destination, AssetName, FilePath);
+        if (!bReplace && !ExistingSkeleton)
+            for (const TCHAR* Part : { TEXT("_Skeleton"), TEXT("_PhysicsAsset") }) MCPPropertyUtils::RequireFreeAsset(Destination, AssetName + Part);
         UAssetImportTask* Task = NewObject<UAssetImportTask>();
         Task->Filename          = FilePath;
         Task->DestinationPath   = Destination;
         Task->DestinationName   = AssetName;
         Task->bSave             = true;
         Task->bAutomated        = true;
-        Task->bReplaceExisting  = true;
+        Task->bReplaceExisting  = bReplace;
 
         UFbxFactory* Factory = NewObject<UFbxFactory>();
         UFbxImportUI* ImportUI = NewObject<UFbxImportUI>(Factory);

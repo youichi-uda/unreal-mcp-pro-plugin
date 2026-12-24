@@ -367,6 +367,9 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
 
         if (!MeshComp) throw std::runtime_error("No MeshComponent found on actor");
+        if (SlotIdx < 0 || SlotIdx >= MeshComp->GetNumMaterials())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("There is no material slot %d: %s has %d (0 is the first). Nothing was changed"),
+                SlotIdx, *MeshComp->GetName(), MeshComp->GetNumMaterials())));
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AssignMaterial", "MCP Assign Material"));
         MeshComp->Modify();

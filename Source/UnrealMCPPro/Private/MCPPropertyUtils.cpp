@@ -11,6 +11,7 @@
 #include "Components/SceneComponent.h"
 #include "Factories/Factory.h"
 #include "JsonObjectConverter.h"
+#include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -110,10 +111,17 @@ namespace MCPPropertyUtils
      * Is a reference empty although an object was named? The engine clears it when there is no such object and calls that read.
      * Soft references keep the path they were given.
      */
-    static bool NamesNoObject(const FProperty* Prop, const void* ValuePtr, const TSharedPtr<FJsonValue>& Value)
+    static bool NamesNoObject(const FProperty* Prop, const void* ValuePtr, const TSharedPtr<FJsonValue>& Value, bool bElement = false)
     {
         if (!Value.IsValid()) return false;
         const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+        if (Prop->ArrayDim > 1 && !bElement)
+        {
+            if (!Value->TryGetArray(Items) || !Items) return false;
+            for (int32 i = 0; i < Items->Num() && i < Prop->ArrayDim; ++i)
+                if (NamesNoObject(Prop, (const uint8*)ValuePtr + i * (Prop->GetSize() / Prop->ArrayDim), (*Items)[i], true)) return true;
+            return false;
+        }
         if (const FArrayProperty* List = CastField<FArrayProperty>(Prop))
         {
             if (!Value->TryGetArray(Items) || !Items) return false;
@@ -138,10 +146,44 @@ namespace MCPPropertyUtils
         return D < End && D >= (bSigned ? -End : 0.0);
     }
 
-    static FString ValueProblem(const FProperty* Prop, const TSharedPtr<FJsonValue>& Value, const FString& Where)
+    /** The same for digits in a text. A double has no room for the largest 64-bit numbers, and the readers stop at "." and "e". */
+    static bool TextFitsInteger(const FNumericProperty* Num, const FString& Text)
+    {
+        const FString S = Text.TrimStartAndEnd();
+        const bool bMinus = S.StartsWith(TEXT("-"));
+        const bool bSigned = Num->IsA<FInt8Property>() || Num->IsA<FInt16Property>() || Num->IsA<FIntProperty>() || Num->IsA<FInt64Property>();
+        const int32 Bits = 8 * Num->GetSize() / Num->ArrayDim - (bSigned ? 1 : 0);
+        const uint64 Most = (Bits == 64 ? MAX_uint64 : (uint64(1) << Bits) - 1);
+        const uint64 Limit = !bMinus ? Most : bSigned ? Most + 1 : 0;
+        uint64 N = 0;
+        const int32 First = bMinus || S.StartsWith(TEXT("+")) ? 1 : 0;
+        if (First >= S.Len()) return false;
+        for (int32 i = First; i < S.Len(); ++i)
+        {
+            if (S[i] < TEXT('0') || S[i] > TEXT('9')) return false;
+            const uint64 Digit = S[i] - TEXT('0');
+            if (N > (Limit - FMath::Min(Limit, Digit)) / 10 || Digit > Limit) return false;
+            N = N * 10 + Digit;
+        }
+        return true;
+    }
+
+    static FString ValueProblem(const FProperty* Prop, const TSharedPtr<FJsonValue>& Value, const FString& Where, bool bElement = false)
     {
         if (!Prop || !Value.IsValid() || Value->Type == EJson::Null) return FString();
         const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+        if (Prop->ArrayDim > 1 && !bElement)
+        {
+            // int32 Scores[3]: the converter fills it from a list, and passes over what is too much
+            if (!Value->TryGetArray(Items) || !Items || Items->Num() > Prop->ArrayDim)
+                return FString::Printf(TEXT("%s: needs a list of up to %d values"), *Where, Prop->ArrayDim);
+            for (int32 i = 0; i < Items->Num(); ++i)
+            {
+                const FString Why = ValueProblem(Prop, (*Items)[i], FString::Printf(TEXT("%s[%d]"), *Where, i), true);
+                if (!Why.IsEmpty()) return Why;
+            }
+            return FString();
+        }
         const TSharedPtr<FJsonObject>* Object = nullptr;
         const FArrayProperty* List = CastField<FArrayProperty>(Prop);
         const FSetProperty* Set = CastField<FSetProperty>(Prop);
@@ -157,10 +199,21 @@ namespace MCPPropertyUtils
         }
         if (const FMapProperty* Map = CastField<FMapProperty>(Prop))
         {
+            TSet<double> Numbers;
             if (Value->TryGetObject(Object) && Object)
                 for (const auto& Pair : (*Object)->Values)
                 {
-                    const FString Why = ValueProblem(Map->ValueProp, Pair.Value, Where + TEXT(".") + FString(*Pair.Key));
+                    const FString Key(*Pair.Key), At = Where + TEXT(".") + Key;
+                    FString Why = ValueProblem(Map->KeyProp, MakeShared<FJsonValueString>(Key), TEXT("a key of ") + Where);
+                    if (Why.IsEmpty()) Why = ValueProblem(Map->ValueProp, Pair.Value, At);
+                    // "1" and "01" are one key, and only one of the two values would stay
+                    double D = 0;
+                    if (Why.IsEmpty() && Map->KeyProp->IsA<FNumericProperty>() && MCPTypeParser::ReadNumber(Key, D))
+                    {
+                        bool bThere = false;
+                        Numbers.Add(D, &bThere);
+                        if (bThere) Why = At + TEXT(": this key is there twice");
+                    }
                     if (!Why.IsEmpty()) return Why;
                 }
             return FString();
@@ -202,7 +255,9 @@ namespace MCPPropertyUtils
         if (Value->Type == EJson::Boolean || !(bText ? MCPTypeParser::ReadNumber(Value->AsString(), D) : Value->TryGetNumber(D))) return Wrong(TEXT("a number"));
         if (Enum)
             return Enum->GetEnum()->IsValidEnumValue((int64)D) && D == FMath::FloorToDouble(D) ? FString() : Wrong(*(TEXT("a value of ") + Enum->GetEnum()->GetName()));
-        if (Num->IsInteger() && !FitsInteger(Num, D)) return Wrong(*FString::Printf(TEXT("a whole number that fits in %s"), *Num->GetCPPType()));
+        // The converter reads a text as int64, also for uint64
+        const bool bFits = !Num->IsInteger() || (bText ? TextFitsInteger(Num, Value->AsString()) && !(Num->IsA<FUInt64Property>() && D >= 9223372036854775808.0) : FitsInteger(Num, D));
+        if (!bFits) return Wrong(*FString::Printf(TEXT("a whole number that fits in %s"), *Num->GetCPPType()));
         return FString();
     }
 
@@ -239,10 +294,71 @@ namespace MCPPropertyUtils
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s already exists. Pass another name, or replace_existing=true. Nothing was done"), *PackageName)));
     }
 
+    /** What the names in the file become in an asset name: only letters and digits are sure to stay as they are. */
+    static FString PlainName(const FString& In)
+    {
+        int32 Colon = INDEX_NONE;
+        FString Out = In.FindLastChar(TEXT(':'), Colon) ? In.Mid(Colon + 1) : In;
+        for (TCHAR& C : Out) if (!FChar::IsAlnum(C)) C = TEXT('_');
+        return Out.ToLower();
+    }
+
+    void RequireFreeImport(const FString& FolderPath, const FString& Name, const FString& File)
+    {
+        RequireFreeAsset(FolderPath, Name);
+        // A file with several meshes (or animations) becomes Name_Part1, Name_Part2...; the FBX importer writes over each of them
+        // whatever the task says. Look which of the assets that begin with Name_ are named in the file.
+        FString Folder = FolderPath.IsEmpty() ? TEXT("/Game") : FolderPath;
+        while (Folder.EndsWith(TEXT("/"))) Folder.LeftChopInline(1);
+        TArray<FAssetData> Assets;
+        FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().GetAssetsByPath(FName(*Folder), Assets, false);
+        TMap<FString, FString> Parts;
+        for (const FAssetData& Asset : Assets)
+        {
+            const FString Existing = Asset.AssetName.ToString();
+            if (Existing.StartsWith(Name + TEXT("_"), ESearchCase::IgnoreCase)) Parts.Add(PlainName(Existing.Mid(Name.Len() + 1)), Existing);
+        }
+        TArray<uint8> Bytes;
+        if (Parts.Num() == 0 || !FFileHelper::LoadFileToArray(Bytes, *File, FILEREAD_Silent)) return;
+
+        TArray<FString> Taken;
+        const auto Look = [&](int32 Begin, int32 End)
+        {
+            const FUTF8ToTCHAR Text((const ANSICHAR*)Bytes.GetData() + Begin, End - Begin);
+            const FString Part = FString::ConstructFromPtrSize(Text.Get(), Text.Length());
+            if (const FString* Existing = Parts.Find(PlainName(Part))) Taken.AddUnique(*Existing);
+        };
+        // Binary: Name 00 01 Model. Text: "Model::Name"
+        for (const ANSICHAR* Kind : { "Model", "AnimStack" })
+        {
+            const int32 Len = FCStringAnsi::Strlen(Kind);
+            for (int32 i = 0; i + Len + 2 < Bytes.Num(); ++i)
+            {
+                if (Bytes[i] != (uint8)Kind[0] || FMemory::Memcmp(Bytes.GetData() + i, Kind, Len) != 0) continue;
+                if (i >= 2 && Bytes[i - 1] == 1 && Bytes[i - 2] == 0)
+                {
+                    int32 Begin = i - 2;
+                    while (Begin > 0 && i - Begin < 512 && Bytes[Begin - 1] >= 0x20) --Begin;
+                    Look(Begin, i - 2);
+                }
+                else if (Bytes[i + Len] == ':' && Bytes[i + Len + 1] == ':')
+                {
+                    int32 End = i + Len + 2;
+                    while (End < Bytes.Num() && End - i < 512 && Bytes[End] != '"' && Bytes[End] >= 0x20) ++End;
+                    Look(i + Len + 2, End);
+                }
+            }
+        }
+        if (Taken.Num())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The file also makes %s, and there is one already in %s. Pass another name, or replace_existing=true. Nothing was done"),
+                *FString::Join(Taken, TEXT(", ")).Left(2000), *Folder)));
+    }
+
     /** Writes the value; may leave a part of it behind when it fails. */
     static bool WriteValue(UObject* Obj, FProperty* Prop, void* ValuePtr, TSharedPtr<FJsonValue> Value, FText& OutReason)
     {
         const bool bIsTextLike = Prop->IsA<FStrProperty>() || Prop->IsA<FNameProperty>() || Prop->IsA<FTextProperty>();
+        const bool bFixedList = Prop->ArrayDim > 1;
         const bool bScalar = Prop->IsA<FNumericProperty>() || Prop->IsA<FBoolProperty>() || Prop->IsA<FEnumProperty>();
         const FStructProperty* SP = CastField<FStructProperty>(Prop);
         FString Str;
@@ -264,16 +380,16 @@ namespace MCPPropertyUtils
             Value = MakeShared<FJsonValueString>(TEXT("None"));
         }
         // The converter turns these into 0, false or an empty text
-        if ((bIsTextLike && !Prop->IsA<FTextProperty>()) || bScalar)
+        if (!bFixedList && ((bIsTextLike && !Prop->IsA<FTextProperty>()) || bScalar))
             if (Value->Type == EJson::Array || Value->Type == EJson::Object) return false;
 
         if (bIsTextLike && Value->Type != EJson::String && Value->TryGetString(Str))
             Value = MakeShared<FJsonValueString>(Str);
 
-        if (SP && ShortStructText(SP, Value, Str))
+        if (SP && !bFixedList && ShortStructText(SP, Value, Str))
             return Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None) != nullptr;
 
-        if (bIsTextLike || !Value->TryGetString(Str) || Value->Type != EJson::String)
+        if (bIsTextLike || bFixedList || !Value->TryGetString(Str) || Value->Type != EJson::String)
         {
             const FString Why = ValueProblem(Prop, Value, Prop->GetName());
             if (!Why.IsEmpty()) { OutReason = FText::FromString(Why); return false; }
@@ -297,15 +413,31 @@ namespace MCPPropertyUtils
             const TCHAR* End = Str.IsEmpty() ? nullptr : Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None);
             if (!End) return false;
             if (Num && FChar::IsAlpha(Str[0])) return true;   // the name of an enum value
-            double D = 0;
-            if (Num && MCPTypeParser::ReadNumber(Str, D) && !FitsInteger(Num, D)) return false;
+            if (Num && !TextFitsInteger(Num, Str)) return false;
             while (FChar::IsWhitespace(*End)) ++End;
             return *End == 0;
         }
         return Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None) != nullptr;
     }
 
-    bool SetPropertyFromJson(UObject* Obj, const FString& Name, const TSharedPtr<FJsonValue>& Value, FString& OutError)
+    /** A value that was read but not written yet. */
+    struct FReadValue
+    {
+        FProperty* OuterProp = nullptr;
+        FProperty* Prop = nullptr;
+        void* ValuePtr = nullptr;
+        void* New = nullptr;
+        FReadValue() = default;
+        FReadValue(const FReadValue&) = delete;
+        FReadValue& operator=(const FReadValue&) = delete;
+        ~FReadValue() { if (New) Prop->DestroyAndFreeValue(New); }
+    };
+
+    /**
+     * Reads into a copy. A value that cannot be read leaves the old one (a wrong asset path clears the reference), and
+     * the object is not touched at all: no unsaved mark, no undo step, no construction script.
+     */
+    static bool ReadValue(UObject* Obj, const FString& Name, const TSharedPtr<FJsonValue>& Value, FReadValue& Out, FString& OutError)
     {
         if (!Obj) { OutError = TEXT("null object"); return false; }
         FProperty* Prop = FindPropertyLoose(Obj->GetClass(), Name);
@@ -335,9 +467,8 @@ namespace MCPPropertyUtils
                 ValuePtr = Inner->ContainerPtrToValuePtr<void>(ValuePtr);
             }
         }
-        // Read into a copy. A value that cannot be read leaves the old one (a wrong asset path clears the reference), and
-        // the object is not touched at all: no unsaved mark, no undo step, no construction script
         void* New = Prop->AllocateAndInitializeValue();
+        Out.OuterProp = OuterProp; Out.Prop = Prop; Out.ValuePtr = ValuePtr; Out.New = New;
         Prop->CopyCompleteValue(New, ValuePtr);
         FText Reason;
         bool bOk = false;
@@ -349,19 +480,7 @@ namespace MCPPropertyUtils
         {
             Reason = FText::FromString(UTF8_TO_TCHAR(E.what()));
         }
-        if (bOk)
-        {
-            Obj->Modify();
-#if WITH_EDITOR
-            Obj->PreEditChange(OuterProp);
-#endif
-            Prop->CopyCompleteValue(ValuePtr, New);
-#if WITH_EDITOR
-            FPropertyChangedEvent Event(OuterProp, EPropertyChangeType::ValueSet);
-            Obj->PostEditChangeProperty(Event);
-#endif
-        }
-        else
+        if (!bOk)
         {
             FString Given;
             if (!Value->TryGetString(Given)) Given = TEXT("the value");
@@ -371,8 +490,42 @@ namespace MCPPropertyUtils
             OutError = FString::Printf(TEXT("%s: could not read '%s' as %s%s%s. The old value was kept"), *Name, *Given.Left(200), *Prop->GetCPPType(), *Hint,
                 Reason.IsEmpty() ? TEXT("") : *(TEXT(": ") + Reason.ToString()));
         }
-        Prop->DestroyAndFreeValue(New);
         return bOk;
+    }
+
+    static void CommitValue(UObject* Obj, const FReadValue& Read)
+    {
+        Obj->Modify();
+#if WITH_EDITOR
+        Obj->PreEditChange(Read.OuterProp);
+#endif
+        Read.Prop->CopyCompleteValue(Read.ValuePtr, Read.New);
+#if WITH_EDITOR
+        FPropertyChangedEvent Event(Read.OuterProp, EPropertyChangeType::ValueSet);
+        Obj->PostEditChangeProperty(Event);
+#endif
+    }
+
+    bool SetPropertyFromJson(UObject* Obj, const FString& Name, const TSharedPtr<FJsonValue>& Value, FString& OutError)
+    {
+        FReadValue Read;
+        if (!ReadValue(Obj, Name, Value, Read, OutError)) return false;
+        CommitValue(Obj, Read);
+        return true;
+    }
+
+    FString NewObjectProblem(UClass* Class, const TSharedPtr<FJsonObject>& Values)
+    {
+        TArray<FString> Errors;
+        UObject* Probe = NewObject<UObject>(GetTransientPackage(), Class);
+        if (Values.IsValid())
+            for (const auto& Pair : Values->Values)
+            {
+                FReadValue Read;
+                FString Err;
+                if (!ReadValue(Probe, FString(*Pair.Key), Pair.Value, Read, Err)) Errors.Add(Err);
+            }
+        return FString::Join(Errors, TEXT("; "));
     }
 
     TSharedPtr<FJsonObject> ApplyJson(UObject* Obj, const TSharedPtr<FJsonObject>& Values)
@@ -381,19 +534,20 @@ namespace MCPPropertyUtils
         TArray<TSharedPtr<FJsonValue>> Errors;
         if (Values.IsValid())
         {
+            // All are read before the first is written: an error must not leave half of them changed
+            TArray<TUniquePtr<FReadValue>> Reads;
             for (const auto& Pair : Values->Values)
             {
                 FString Err;
-                const FString Key(*Pair.Key);   // FString (5.7) or FSharedString (5.8) keys
-                if (SetPropertyFromJson(Obj, Key, Pair.Value, Err))
-                {
-                    FProperty* Prop = FindPropertyLoose(Obj->GetClass(), Key);
-                    Applied->SetStringField(Prop ? Prop->GetName() : Key, ExportValue(Obj, Prop));
-                }
-                else
-                {
-                    Errors.Add(MakeShared<FJsonValueString>(Err));
-                }
+                TUniquePtr<FReadValue> Read = MakeUnique<FReadValue>();
+                // FString (5.7) or FSharedString (5.8) keys
+                if (ReadValue(Obj, FString(*Pair.Key), Pair.Value, *Read, Err)) Reads.Add(MoveTemp(Read));
+                else Errors.Add(MakeShared<FJsonValueString>(Err));
+            }
+            if (Errors.Num() == 0)
+            {
+                for (const TUniquePtr<FReadValue>& Read : Reads) CommitValue(Obj, *Read);
+                for (const TUniquePtr<FReadValue>& Read : Reads) Applied->SetStringField(Read->OuterProp->GetName(), ExportValue(Obj, Read->OuterProp));
             }
         }
         TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();

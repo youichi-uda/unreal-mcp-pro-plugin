@@ -134,58 +134,78 @@ namespace MCPBPGraph
         return O;
     }
 
-    static void SetPinDefaults(UEdGraphNode* N, const TSharedPtr<FJsonObject>& Values)
+    /** Reads one value for a pin and says what is wrong with it, or writes it. */
+    static FString PinValue(UEdGraphNode* N, const FString& Key, const TSharedPtr<FJsonValue>& Value, bool bWrite)
     {
-        if (!Values.IsValid()) return;
         const UEdGraphSchema_K2* K2 = GetDefault<UEdGraphSchema_K2>();
-        TArray<FString> Errors;
-        // All are read before the first is written: an error must not leave half of them changed
-        TArray<TFunction<void()>> Writes;
-        for (const auto& Pair : Values->Values)
-        {
-            const FString Key(*Pair.Key);
-            UEdGraphPin* Pin = FindPin(N, Key, EGPD_Input);
-            if (!Pin) { Errors.Add(FString::Printf(TEXT("no input pin '%s'"), *Key)); continue; }
-            FString Str;
-            bool B; double D;
-            if (Pair.Value->TryGetString(Str)) {}
-            else if (Pair.Value->TryGetBool(B)) Str = B ? TEXT("true") : TEXT("false");
-            else if (Pair.Value->TryGetNumber(D)) Str = FString::SanitizeFloat(D);
-            else { Errors.Add(FString::Printf(TEXT("pin '%s': use a string, number or bool"), *Key)); continue; }
+        UEdGraphPin* Pin = FindPin(N, Key, EGPD_Input);
+        if (!Pin) return FString::Printf(TEXT("no input pin '%s'"), *Key);
+        FString Str;
+        bool B; double D;
+        if (Value->TryGetString(Str)) {}
+        else if (Value->TryGetBool(B)) Str = B ? TEXT("true") : TEXT("false");
+        else if (Value->TryGetNumber(D)) Str = FString::SanitizeFloat(D);
+        else return FString::Printf(TEXT("pin '%s': use a string, number or bool"), *Key);
 
-            if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class
-                || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftClass)
+        const FName Kind = Pin->PinType.PinCategory;
+        const bool bSoft = Kind == UEdGraphSchema_K2::PC_SoftObject || Kind == UEdGraphSchema_K2::PC_SoftClass;
+        if (bSoft || Kind == UEdGraphSchema_K2::PC_Object || Kind == UEdGraphSchema_K2::PC_Class)
+        {
+            UObject* Obj = nullptr;
+            if (!Str.IsEmpty() && Str != TEXT("None"))
             {
-                UObject* Obj = nullptr;
-                if (!Str.IsEmpty() && Str != TEXT("None"))
-                {
-                    Obj = LoadObject<UObject>(nullptr, *Str);
-                    if (!Obj) { Errors.Add(FString::Printf(TEXT("pin '%s': asset not found %s"), *Key, *Str)); continue; }
-                    // A class pin takes the class, not the Blueprint that makes it
-                    const bool bClassPin = Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftClass;
-                    if (UBlueprint* AsBP = bClassPin ? Cast<UBlueprint>(Obj) : nullptr) Obj = AsBP->GeneratedClass;
-                }
-                // The schema drops a value it does not accept without a word: ask it first
-                const bool bSoft = Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftClass;
-                const FString Why = bSoft ? K2->IsPinDefaultValid(Pin, Obj ? Obj->GetPathName() : FString(), nullptr, FText::GetEmpty())
-                                          : K2->IsPinDefaultValid(Pin, FString(), Obj, FText::GetEmpty());
-                if (!Why.IsEmpty()) { Errors.Add(FString::Printf(TEXT("pin '%s': %s"), *Key, *Why)); continue; }
-                Writes.Add([K2, Pin, Obj]() { K2->TrySetDefaultObject(*Pin, Obj); });
+                Obj = LoadObject<UObject>(nullptr, *Str);
+                if (!Obj) return FString::Printf(TEXT("pin '%s': asset not found %s"), *Key, *Str);
+                // A class pin takes the class, not the Blueprint that makes it
+                const bool bClassPin = Kind == UEdGraphSchema_K2::PC_Class || Kind == UEdGraphSchema_K2::PC_SoftClass;
+                if (UBlueprint* AsBP = bClassPin ? Cast<UBlueprint>(Obj) : nullptr) Obj = AsBP->GeneratedClass;
             }
-            else if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Text)
-            {
-                Writes.Add([K2, Pin, Str]() { K2->TrySetDefaultText(*Pin, FText::FromString(Str)); });
-            }
-            else
-            {
-                const FString Why = K2->IsPinDefaultValid(Pin, Str, nullptr, FText::GetEmpty());
-                if (!Why.IsEmpty()) { Errors.Add(FString::Printf(TEXT("pin '%s': '%s' is not accepted: %s"), *Key, *Str, *Why)); continue; }
-                Writes.Add([K2, Pin, Str]() { K2->TrySetDefaultValue(*Pin, Str); });
-            }
+            // The schema drops a value it does not accept without a word: ask it first
+            const FString Why = bSoft ? K2->IsPinDefaultValid(Pin, Obj ? Obj->GetPathName() : FString(), nullptr, FText::GetEmpty())
+                                      : K2->IsPinDefaultValid(Pin, FString(), Obj, FText::GetEmpty());
+            if (!Why.IsEmpty()) return FString::Printf(TEXT("pin '%s': %s"), *Key, *Why);
+            if (bWrite) K2->TrySetDefaultObject(*Pin, Obj);
         }
+        else if (Kind == UEdGraphSchema_K2::PC_Text)
+        {
+            if (bWrite) K2->TrySetDefaultText(*Pin, FText::FromString(Str));
+        }
+        else
+        {
+            const FString Why = K2->IsPinDefaultValid(Pin, Str, nullptr, FText::GetEmpty());
+            if (!Why.IsEmpty()) return FString::Printf(TEXT("pin '%s': '%s' is not accepted: %s"), *Key, *Str, *Why);
+            if (bWrite) K2->TrySetDefaultValue(*Pin, Str);
+        }
+        return FString();
+    }
+
+    /** All are looked at before the first is written: an error must not leave half of them changed. */
+    static void CheckPinDefaults(UEdGraphNode* N, const TSharedPtr<FJsonObject>& Values)
+    {
+        TArray<FString> Errors;
+        if (Values.IsValid())
+            for (const auto& Pair : Values->Values)
+            {
+                const FString Why = PinValue(N, FString(*Pair.Key), Pair.Value, false);
+                if (!Why.IsEmpty()) Errors.Add(Why);
+            }
         if (Errors.Num())
             throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("No pin value was set: ") + FString::Join(Errors, TEXT("; ")))));
-        for (const TFunction<void()>& Write : Writes) Write();
+    }
+
+    static void SetPinDefaults(UEdGraphNode* N, const TSharedPtr<FJsonObject>& Values)
+    {
+        CheckPinDefaults(N, Values);
+        if (!Values.IsValid()) return;
+        TArray<FString> Done;
+        for (const auto& Pair : Values->Values)
+        {
+            // Looked up again each time: a class pin makes the node build its pins anew, and the old ones are gone
+            const FString Key(*Pair.Key), Why = PinValue(N, Key, Pair.Value, true);
+            if (!Why.IsEmpty())
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s, after the node got new pins. Already set: %s"), *Why, *FString::Join(Done, TEXT(", ")))));
+            Done.Add(Key);
+        }
     }
 
     /** Function by "Class.Function" or bare name; searches self, the target component class and common libraries. */
@@ -226,6 +246,8 @@ namespace MCPBPGraph
         TArray<float> XY = MCPTypeParser::ExtractNumbers(Pos);
         if (XY.Num() != 0 && XY.Num() != 2)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("cannot read position '%s' as x,y. Nothing was added"), *Pos)));
+        for (const float V : XY)
+            if (FMath::Abs(V) > 1.e9f) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("position '%s' is too far away. Nothing was added"), *Pos)));
         return XY;
     }
 
@@ -872,6 +894,7 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UEdGraphNode* N = FindNode(G, GetStr(Params, TEXT("node")));
         const TSharedPtr<FJsonObject>* Pins = nullptr;
         if (!Params->TryGetObjectField(TEXT("pins"), Pins) || !Pins) throw std::runtime_error("pins ({pin: value}) is required");
+        CheckPinDefaults(N, *Pins);
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetBPPin", "MCP Set Blueprint Pin Value"));
         N->Modify();
         SetPinDefaults(N, *Pins);

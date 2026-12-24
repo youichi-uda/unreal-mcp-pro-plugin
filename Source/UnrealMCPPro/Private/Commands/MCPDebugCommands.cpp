@@ -123,6 +123,8 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const bool    bEnabled = GetBool(Params, TEXT("enabled"), true);
 
         if (FlagName.IsEmpty()) throw std::runtime_error("flag is required");
+        if (FEngineShowFlags::FindIndexByName(*FlagName) == INDEX_NONE)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("There is no show flag '%s' (e.g. Bloom, Fog, Grid, Collision, Lighting). Nothing was changed"), *FlagName)));
 
         // Set the show flag on all active viewport clients
         bool bApplied = false;
