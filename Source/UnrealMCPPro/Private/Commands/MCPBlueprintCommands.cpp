@@ -16,6 +16,7 @@
 #include "UObject/SavePackage.h"
 #include "PackageTools.h"
 #include "EdGraphSchema_K2.h"
+#include "EdGraphSchema_K2_Actions.h"
 #include "Engine/InheritableComponentHandler.h"
 #include "GameFramework/Actor.h"
 #include "Components/PrimitiveComponent.h"
@@ -737,17 +738,19 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (!BP->SkeletonGeneratedClass) FKismetEditorUtilities::CompileBlueprint(BP);
             FObjectProperty* CompProp = FindFProperty<FObjectProperty>(BP->SkeletonGeneratedClass, FName(*Comp));
             if (!CompProp) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Component variable '%s' not found (compile the Blueprint after adding components)"), *Comp)));
-            UObject* Template = nullptr;
-            if (BP->SimpleConstructionScript)
-                for (USCS_Node* SN : BP->SimpleConstructionScript->GetAllNodes())
-                    if (SN && SN->GetVariableName() == FName(*Comp)) Template = SN->ComponentTemplate;
-            if (!Template) Template = CompProp->PropertyClass->GetDefaultObject();
             const FName EventName(*(Event.StartsWith(TEXT("On")) ? Event : TEXT("OnComponent") + Event));
             if (!FindFProperty<FMulticastDelegateProperty>(CompProp->PropertyClass, EventName))
                 throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no event %s (e.g. OnComponentBeginOverlap, OnComponentEndOverlap, OnComponentHit, OnClicked)"),
                     *CompProp->PropertyClass->GetName(), *EventName.ToString())));
             if (!FKismetEditorUtilities::FindBoundEventForComponent(BP, EventName, CompProp->GetFName()))
-                FKismetEditorUtilities::CreateNewBoundEventForComponent(Template, EventName, BP, CompProp, false);
+            {
+                // What FKismetEditorUtilities::CreateNewBoundEventForComponent does, without its jump to the node:
+                // on 5.7 that function has no way to leave out the jump, which opens the Blueprint editor
+                const FMulticastDelegateProperty* Delegate = FindFProperty<FMulticastDelegateProperty>(CompProp->PropertyClass, EventName);
+                const FVector2D NodePos = G->GetGoodPlaceForNewNode();
+                FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_ComponentBoundEvent>(G, NodePos, EK2NewNodeFlags::SelectNewNode,
+                    [CompProp, Delegate](UK2Node_ComponentBoundEvent* New) { New->InitializeComponentBoundEventParams(CompProp, Delegate); });
+            }
             Node = const_cast<UK2Node_ComponentBoundEvent*>(FKismetEditorUtilities::FindBoundEventForComponent(BP, EventName, CompProp->GetFName()));
         }
         else
