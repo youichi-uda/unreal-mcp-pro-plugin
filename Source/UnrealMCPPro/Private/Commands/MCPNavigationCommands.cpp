@@ -29,6 +29,9 @@ void FMCPNavigationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!NavSys)
             throw std::runtime_error("NavigationSystemV1 not available in this level. Ensure NavMesh is set up in Project Settings > Navigation System.");
 
+        // Build() does nothing while the engine holds its lock, and only the log tells
+        if (NavSys->IsNavigationBuildingLocked())
+            throw std::runtime_error("The editor is still loading this level or its assets, and does not build navigation yet. Nothing was built; call again in a few seconds. If it stays so, look whether something else has locked the navigation build");
         NavSys->Build();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();

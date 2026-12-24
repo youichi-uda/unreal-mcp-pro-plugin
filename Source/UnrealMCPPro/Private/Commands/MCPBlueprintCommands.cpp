@@ -109,6 +109,8 @@ namespace MCPBPGraph
         O->SetStringField(TEXT("class"), N->GetClass()->GetName());
         O->SetNumberField(TEXT("x"), N->NodePosX);
         O->SetNumberField(TEXT("y"), N->NodePosY);
+        if (N->IsAutomaticallyPlacedGhostNode()) O->SetStringField(TEXT("state"), TEXT("inactive until something is connected to it"));
+        else if (!N->IsNodeEnabled()) O->SetStringField(TEXT("state"), TEXT("disabled"));
         TArray<TSharedPtr<FJsonValue>> Pins;
         for (UEdGraphPin* P : N->Pins)
         {
@@ -711,6 +713,14 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 if (C->FindFunctionByName(FuncName, EIncludeSuperFlag::ExcludeSuper)) { Owner = C; }
             if (!Owner) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Event '%s' not found on %s (BeginPlay, Tick, ActorBeginOverlap, ActorEndOverlap, Hit, Destroyed, EndPlay, AnyDamage)"),
                 *Event, BP->ParentClass ? *BP->ParentClass->GetName() : TEXT("?"))));
+            // An event can be there only once. A new Blueprint has some of them, inactive until something is connected
+            TArray<UK2Node_Event*> Events;
+            FBlueprintEditorUtils::GetAllNodesOfClass<UK2Node_Event>(BP, Events);
+            for (UK2Node_Event* E : Events)
+                if (E->bOverrideFunction && E->EventReference.GetMemberName() == FuncName && (!Node || Node->IsAutomaticallyPlacedGhostNode())) Node = E;
+            if (Node && Node->GetGraph() != G)
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s is already in the graph '%s' of this Blueprint. Nothing was added"), *Event, *GetNameSafe(Node->GetGraph()))));
+            if (Node) return SuccessWithData(DescribeNode(Node));
             int32 PosY = 0;
             for (UEdGraphNode* O : G->Nodes) if (O) PosY = FMath::Max(PosY, O->NodePosY + 250);
             Node = FKismetEditorUtilities::AddDefaultEventNode(BP, G, FuncName, Owner, PosY);

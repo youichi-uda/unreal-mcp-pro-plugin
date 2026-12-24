@@ -106,6 +106,29 @@ namespace MCPPropertyUtils
         return true;
     }
 
+    /**
+     * Is a reference empty although an object was named? The engine clears it when there is no such object and calls that read.
+     * Soft references keep the path they were given.
+     */
+    static bool NamesNoObject(const FProperty* Prop, const void* ValuePtr, const TSharedPtr<FJsonValue>& Value)
+    {
+        if (!Value.IsValid()) return false;
+        const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+        if (const FArrayProperty* List = CastField<FArrayProperty>(Prop))
+        {
+            if (!Value->TryGetArray(Items) || !Items) return false;
+            FScriptArrayHelper Helper(List, ValuePtr);
+            for (int32 i = 0; i < Items->Num() && i < Helper.Num(); ++i)
+                if (NamesNoObject(List->Inner, Helper.GetRawPtr(i), (*Items)[i])) return true;
+            return false;
+        }
+        const FObjectPropertyBase* Ref = CastField<FObjectPropertyBase>(Prop);
+        if (!Ref || Ref->IsA<FSoftObjectProperty>() || Ref->IsA<FLazyObjectProperty>() || Value->Type != EJson::String) return false;
+        const FString Named = Value->AsString().TrimStartAndEnd();
+        return !Named.IsEmpty() && !Named.Equals(TEXT("None"), ESearchCase::IgnoreCase) && !Named.Equals(TEXT("null"), ESearchCase::IgnoreCase)
+            && !Ref->GetObjectPropertyValue(ValuePtr);
+    }
+
     /** Writes the value; may leave a part of it behind when it fails. */
     static bool WriteValue(UObject* Obj, FProperty* Prop, void* ValuePtr, TSharedPtr<FJsonValue> Value, FText& OutReason)
     {
@@ -154,6 +177,8 @@ namespace MCPPropertyUtils
                 Num->SetFloatingPointPropertyValue(ValuePtr, D);
                 return true;
             }
+            // The engine takes an unknown word for the enum value None, and writes 0
+            if (Num && !Num->IsEnum() && !Str.IsEmpty() && FChar::IsAlpha(Str[0])) return false;
             // "3.5" for a whole number and "10 cm" are read as far as they go
             const TCHAR* End = Str.IsEmpty() ? nullptr : Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None);
             if (!End) return false;
@@ -205,7 +230,7 @@ namespace MCPPropertyUtils
         bool bOk = false;
         try
         {
-            bOk = WriteValue(Obj, Prop, ValuePtr, Value, Reason);
+            bOk = WriteValue(Obj, Prop, ValuePtr, Value, Reason) && !NamesNoObject(Prop, ValuePtr, Value);
         }
         catch (const std::exception& E)
         {

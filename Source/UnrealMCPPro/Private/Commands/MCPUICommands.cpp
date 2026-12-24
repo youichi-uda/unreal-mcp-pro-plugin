@@ -123,6 +123,12 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Tree->RootWidget = NewWidget;
         }
 
+        // Each widget has an ID; the compiler gives them by itself only while the Blueprint has none at all
+        if (WB->WidgetVariableNameToGuidMap.Num() > 0)
+            for (const UWidget* Added : { Cast<UWidget>(Panel), NewWidget })
+                if (Added && !WB->WidgetVariableNameToGuidMap.Contains(Added->GetFName()))
+                    WB->OnVariableAdded(Added->GetFName());
+
         WB->MarkPackageDirty();
         FKismetEditorUtilities::CompileBlueprint(WB);
 
