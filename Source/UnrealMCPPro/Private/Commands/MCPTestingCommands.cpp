@@ -238,8 +238,8 @@ void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         FRequestPlaySessionParams PIEParams;
         PIEParams.WorldType = EPlaySessionWorldType::PlayInEditor;
-        FMCPEditorCommands::KeepNextPlaySessionTicking();
         GEditor->RequestPlaySession(PIEParams);
+        FMCPEditorCommands::KeepRequestedPlaySessionTicking();
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("map"),    MapPath);

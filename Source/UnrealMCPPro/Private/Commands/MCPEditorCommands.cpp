@@ -22,9 +22,16 @@
 // window, nothing is painted: the game would stand still at time 0 for good. So a session that a tool starts does not wait for that.
 namespace
 {
-    bool bKeepNextTicking = false;
+    // The engine copies the settings for every request, so the copy tells the request of a tool from one that a person made
+    TWeakObjectPtr<const ULevelEditorPlaySettings> KeepTicking;
     bool bThrottleDisabled = false;
-    FDelegateHandle PostPIEStartedHandle, EndPIEHandle, CancelPIEHandle;
+    FDelegateHandle PostPIEStartedHandle, EndPIEHandle;
+
+    const ULevelEditorPlaySettings* RequestedSettings()
+    {
+        const TOptional<FRequestPlaySessionParams> Request = GEditor ? GEditor->GetPlaySessionRequest() : TOptional<FRequestPlaySessionParams>();
+        return Request.IsSet() ? Request->EditorPlaySettings.Get() : nullptr;
+    }
 
     void AllowThrottleAgain()
     {
@@ -36,31 +43,30 @@ namespace
     }
 }
 
-void FMCPEditorCommands::KeepNextPlaySessionTicking()
+void FMCPEditorCommands::KeepRequestedPlaySessionTicking()
 {
-    bKeepNextTicking = true;
+    KeepTicking = RequestedSettings();
     if (PostPIEStartedHandle.IsValid()) return;
 
     PostPIEStartedHandle = FEditorDelegates::PostPIEStarted.AddLambda([](bool)
     {
-        if (bKeepNextTicking && !bThrottleDisabled)
+        // The request is still there while its session starts, also when the engine had to end another session first
+        if (KeepTicking.IsValid() && KeepTicking.Get() == RequestedSettings() && !bThrottleDisabled)
         {
             bThrottleDisabled = true;
             FSlateThrottleManager::Get().DisableThrottle(true);
         }
-        bKeepNextTicking = false;
+        KeepTicking.Reset();
     });
     EndPIEHandle = FEditorDelegates::EndPIE.AddLambda([](bool) { AllowThrottleAgain(); });
-    CancelPIEHandle = FEditorDelegates::CancelPIE.AddLambda([]() { bKeepNextTicking = false; });
 }
 
 void FMCPEditorCommands::Shutdown()
 {
     FEditorDelegates::PostPIEStarted.Remove(PostPIEStartedHandle);
     FEditorDelegates::EndPIE.Remove(EndPIEHandle);
-    FEditorDelegates::CancelPIE.Remove(CancelPIEHandle);
-    PostPIEStartedHandle.Reset(); EndPIEHandle.Reset(); CancelPIEHandle.Reset();
-    bKeepNextTicking = false;
+    PostPIEStartedHandle.Reset(); EndPIEHandle.Reset();
+    KeepTicking.Reset();
     AllowThrottleAgain();
 }
 
@@ -92,8 +98,8 @@ void FMCPEditorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         // Default: play in selected viewport (SessionDestination defaults to InProcess)
 
-        if (Mode != TEXT("MobilePreview")) KeepNextPlaySessionTicking(); // that one is a process of its own
         GEditor->RequestPlaySession(PlayParams);
+        if (Mode != TEXT("MobilePreview")) KeepRequestedPlaySessionTicking(); // that one is a process of its own
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("mode"), Mode);

@@ -195,7 +195,7 @@ namespace MCPBPGraph
                     const FName Kind = Pin->PinType.PinCategory;
                     bool bDecides = false;
                     for (const UClass* C = N->GetClass(); C && !bDecides; C = C->GetSuperClass())
-                        bDecides = (C->GetName() == TEXT("K2Node_ConstructObjectFromClass") && Kind == UEdGraphSchema_K2::PC_Class)
+                        bDecides = (C->GetName() == TEXT("K2Node_ConstructObjectFromClass") && Pin->PinName == TEXT("Class"))   // not a class variable of the actor
                             || (C->GetName() == TEXT("K2Node_GetDataTableRow") && Kind == UEdGraphSchema_K2::PC_Object)
                             || (C->GetName() == TEXT("K2Node_FormatText") && Pin->PinName == TEXT("Format"));
                     if (bDecides)

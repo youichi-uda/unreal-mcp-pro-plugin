@@ -17,6 +17,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectHash.h"
 #include "UObject/UnrealType.h"
 #include <stdexcept>
 
@@ -128,7 +129,7 @@ namespace MCPPropertyUtils
     {
         void* Made = Prop->AllocateAndInitializeValue();
         ON_SCOPE_EXIT { Prop->DestroyAndFreeValue(Made); };
-        return FJsonObjectConverter::JsonValueToUProperty(Value, Prop, Made, 0, 0) && Look(Made);
+        return FJsonObjectConverter::JsonValueToUProperty(FJsonValue::Duplicate(Value), Prop, Made, 0, 0) && Look(Made);
     }
 
     /**
@@ -426,7 +427,7 @@ namespace MCPPropertyUtils
             {
                 const int32 End = UntilQuote(After + 2);
                 int32 Next = End + 1;
-                while (Next < Bytes.Num() && (Bytes[Next] == ',' || Bytes[Next] == ' ' || Bytes[Next] == '\t' || Bytes[Next] == '\r' || Bytes[Next] == '\n')) ++Next;
+                while (Next < Bytes.Num() && (Bytes[Next] == ',' || Bytes[Next] == ' ' || (Bytes[Next] >= '\t' && Bytes[Next] <= '\r'))) ++Next;   // \t \n \v \f \r
                 // A line that only connects two of them has nothing behind the name
                 const bool bRecord = Next > End + 1 && Next < Bytes.Num() && Bytes[Next] == '"';
                 const FString Type = bRecord ? TextAt(Next + 1, UntilQuote(Next + 1)) : FString();
@@ -510,7 +511,8 @@ namespace MCPPropertyUtils
         {
             const FString Why = ValueProblem(Prop, Value, Prop->GetName());
             if (!Why.IsEmpty()) { OutReason = FText::FromString(Why); return false; }
-            return FJsonObjectConverter::JsonValueToUProperty(Value, Prop, ValuePtr, 0, 0, false, &OutReason);
+            // A copy: the converter takes _ClassName out of the objects it reads, and the values may be read once more
+            return FJsonObjectConverter::JsonValueToUProperty(FJsonValue::Duplicate(Value), Prop, ValuePtr, 0, 0, false, &OutReason);
         }
 
         Str.TrimStartAndEndInline();
@@ -572,7 +574,12 @@ namespace MCPPropertyUtils
         FProperty* const OuterProp = Prop;
         void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(Obj);
         TSharedPtr<FJsonValue> Plain;
-        try { Plain = FromText(Prop, Value); }
+        // "[1]" is a text and no list for a wrapper struct (see below) around a text
+        const FStructProperty* const Wrapper = CastField<FStructProperty>(Prop);
+        const FProperty* const Wrapped = Wrapper ? Wrapper->Struct->FindPropertyByName(TEXT("DefaultValue")) : nullptr;
+        const bool bJustText = Wrapped && Value->Type == EJson::String && Value->AsString().TrimStart().StartsWith(TEXT("["))
+            && (Wrapped->IsA<FStrProperty>() || Wrapped->IsA<FNameProperty>() || Wrapped->IsA<FTextProperty>());
+        try { Plain = bJustText ? Value : FromText(Prop, Value); }
         catch (const std::exception& E)
         {
             OutError = FString::Printf(TEXT("%s: %s. The old value was kept"), *Name, UTF8_TO_TCHAR(E.what()));
@@ -583,8 +590,6 @@ namespace MCPPropertyUtils
         if (FStructProperty* SP = CastField<FStructProperty>(Prop))
         {
             FProperty* Inner = SP->Struct->FindPropertyByName(TEXT("DefaultValue"));
-            // "[Boss] hello" is a text and no list
-            if (Inner && Plain->Type == EJson::Array && Inner->IsA<FStrProperty>()) Plain = Value;
             const bool bScalarJson = Plain->Type == EJson::Number || Plain->Type == EJson::Boolean
                 || (Plain->Type == EJson::String && !Plain->AsString().StartsWith(TEXT("(")));
             if (Inner && bScalarJson)
@@ -619,6 +624,24 @@ namespace MCPPropertyUtils
         return bOk;
     }
 
+    /** The converter makes the inner objects of a value in the transient package: they would be gone after saving and loading. */
+    static void OwnInnerObjects(UObject* Obj, const FProperty* OuterProp)
+    {
+        for (TPropertyValueIterator<FObjectProperty> It(Obj->GetClass(), Obj); It; ++It)
+        {
+            UObject* const Inner = It.Key()->GetObjectPropertyValue(It->Value);
+            if (!Inner || Inner->GetOuter() != GetTransientPackage()) continue;
+            if (!It.Key()->HasAnyPropertyFlags(CPF_InstancedReference | CPF_PersistentInstance) && !Inner->GetClass()->HasAnyClassFlags(CLASS_DefaultToInstanced)) continue;
+            TArray<const FProperty*> Chain;
+            It.GetPropertyChain(Chain);
+            if (!Chain.Contains(OuterProp)) continue;
+            Inner->Rename(nullptr, Obj, REN_DontCreateRedirectors | REN_DoNotDirty);
+            const EObjectFlags Flags = Obj->GetMaskedFlags(RF_PropagateToSubObjects);
+            Inner->SetFlags(Flags);
+            ForEachObjectWithOuter(Inner, [Flags](UObject* Sub) { Sub->SetFlags(Flags); });
+        }
+    }
+
     static void CommitValue(UObject* Obj, const FReadValue& Read)
     {
         Obj->Modify();
@@ -626,6 +649,7 @@ namespace MCPPropertyUtils
         Obj->PreEditChange(Read.OuterProp);
 #endif
         Read.Prop->CopyCompleteValue(Read.ValuePtr, Read.New);
+        OwnInnerObjects(Obj, Read.OuterProp);
 #if WITH_EDITOR
         FPropertyChangedEvent Event(Read.OuterProp, EPropertyChangeType::ValueSet);
         Obj->PostEditChangeProperty(Event);
