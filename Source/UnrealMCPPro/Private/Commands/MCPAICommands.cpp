@@ -209,14 +209,6 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         UBehaviorTree* BT = LoadObject<UBehaviorTree>(nullptr, *TreePath);
         if (!BT) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Behavior Tree not found: %s"), *TreePath)));
 
-        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBTNode", "MCP Add Behavior Tree Node"));
-        UBehaviorTreeGraph* Graph = EnsureGraph(BT);
-        Graph->Modify();
-
-        UBehaviorTreeGraphNode* Parent = FindNode(Graph, ParentKey);
-        if (!Parent)
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Parent node '%s' not found in %s"), *ParentKey, *TreePath)));
-
         const bool bSubNode = NodeType == TEXT("Decorator") || NodeType == TEXT("Service");
         UClass* InstanceClass = nullptr;
         UClass* GraphNodeClass = nullptr;
@@ -244,15 +236,25 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         else throw std::runtime_error("node_type must be Selector, Sequence, SimpleParallel, Task, Decorator or Service");
 
-        if (bSubNode && Cast<UBehaviorTreeGraphNode_Root>(Parent))
-            throw std::runtime_error("Decorators and services must attach to a composite or task node, not Root");
-
         const TSharedPtr<FJsonObject>* Given = nullptr;
         if (Params->TryGetObjectField(TEXT("properties"), Given) && Given)
         {
             const FString Problem = MCPPropertyUtils::NewObjectProblem(InstanceClass, *Given);
             if (!Problem.IsEmpty()) throw std::runtime_error(TCHAR_TO_UTF8(*(Problem + TEXT(". No node was added"))));
         }
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBTNode", "MCP Add Behavior Tree Node"));
+        UBehaviorTreeGraph* Graph = EnsureGraph(BT);
+
+        UBehaviorTreeGraphNode* Parent = FindNode(Graph, ParentKey);
+        if (!Parent)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Parent node '%s' not found in %s"), *ParentKey, *TreePath)));
+
+        if (bSubNode && Cast<UBehaviorTreeGraphNode_Root>(Parent))
+            throw std::runtime_error("Decorators and services must attach to a composite or task node, not Root");
+        if (!bSubNode && Cast<UBehaviorTreeGraphNode_Root>(Parent) && ChildrenOf(Parent).Num() > 0)
+            throw std::runtime_error("Root already has a child; pass that composite's node_name as parent");
+        Graph->Modify();
 
         UBehaviorTreeGraphNode* NewNode = NewObject<UBehaviorTreeGraphNode>(Graph, GraphNodeClass);
         NewNode->ClassData = FGraphNodeClassData(InstanceClass, FString());
@@ -264,9 +266,6 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         }
         else
         {
-            if (Cast<UBehaviorTreeGraphNode_Root>(Parent) && ChildrenOf(Parent).Num() > 0)
-                throw std::runtime_error("Root already has a child; pass that composite's node_name as parent");
-
             NewNode->SetFlags(RF_Transactional);
             Graph->AddNode(NewNode, /*bFromUI=*/false, /*bSelectNewNode=*/false);
             NewNode->CreateNewGuid();

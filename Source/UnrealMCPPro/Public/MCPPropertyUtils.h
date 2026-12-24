@@ -64,8 +64,8 @@ namespace MCPPropertyUtils
 
     /** Throws if there is an asset of this name in the folder, saved or not. */
     void RequireFreeAsset(const FString& FolderPath, const FString& Name);
-    /** The same for a file to import, also for its other meshes and animations (Name_Part). */
-    void RequireFreeImport(const FString& FolderPath, const FString& Name, const FString& File);
+    /** The same for a file to import, also for its other meshes, or its other animations (Name_Part). */
+    void RequireFreeImport(const FString& FolderPath, const FString& Name, const FString& File, bool bMeshes);
 
     /**
      * The name for NewObject(). NewObject() with a name that is in use rebuilds the old object in place,

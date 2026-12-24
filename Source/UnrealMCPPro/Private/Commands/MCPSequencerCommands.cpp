@@ -324,28 +324,12 @@ void FMCPSequencerCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const TSharedPtr<FJsonValue> Value = Params->TryGetField(TEXT("value"));
         if (!Value.IsValid()) throw std::runtime_error("value is required");
 
-        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddSeqKey", "MCP Add Sequence Keyframe"));
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        TArray<TSharedPtr<FJsonValue>> Keyed;
-
+        // Read before anything is made
+        double Fade = 0.0;
+        FVector Loc = FVector::ZeroVector, Rot = FVector::ZeroVector, Scale = FVector::OneVector;
+        bool bLoc = false, bRot = false, bScale = false;
         if (TrackName.Equals(TEXT("Transform"), ESearchCase::IgnoreCase))
         {
-            if (ActorLabel.IsEmpty()) throw std::runtime_error("Transform keys need 'actor'");
-            AActor* Actor = RequireActor(ActorLabel);
-            const FGuid Binding = FindOrBindActor(Seq, Actor);
-            UMovieScene3DTransformTrack* Track = MS->FindTrack<UMovieScene3DTransformTrack>(Binding);
-            if (!Track)
-            {
-                MS->Modify();
-                Track = MS->AddTrack<UMovieScene3DTransformTrack>(Binding);
-            }
-            UMovieSceneSection* Section = EnsureSection(MS, Track);
-            Section->Modify();
-            TArrayView<FMovieSceneDoubleChannel*> Ch = Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
-            if (Ch.Num() < 9) throw std::runtime_error("Unexpected transform section layout");
-
-            FVector Loc = FVector::ZeroVector, Rot = FVector::ZeroVector, Scale = FVector::OneVector;
-            bool bLoc = false, bRot = false, bScale = false;
             const TSharedPtr<FJsonObject>* Obj = nullptr;
             if (Value->TryGetObject(Obj) && Obj && Obj->IsValid())
             {
@@ -367,6 +351,28 @@ void FMCPSequencerCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             }
             if (!bLoc && !bRot && !bScale)
                 throw std::runtime_error("Transform value must be x,y,z (location) or {location, rotation (pitch,yaw,roll), scale}");
+        }
+        else if (TrackName.Equals(TEXT("Fade"), ESearchCase::IgnoreCase) && !Value->TryGetNumber(Fade)) throw std::runtime_error("Fade value must be a number 0-1");
+
+        FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddSeqKey", "MCP Add Sequence Keyframe"));
+        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+        TArray<TSharedPtr<FJsonValue>> Keyed;
+
+        if (TrackName.Equals(TEXT("Transform"), ESearchCase::IgnoreCase))
+        {
+            if (ActorLabel.IsEmpty()) throw std::runtime_error("Transform keys need 'actor'");
+            AActor* Actor = RequireActor(ActorLabel);
+            const FGuid Binding = FindOrBindActor(Seq, Actor);
+            UMovieScene3DTransformTrack* Track = MS->FindTrack<UMovieScene3DTransformTrack>(Binding);
+            if (!Track)
+            {
+                MS->Modify();
+                Track = MS->AddTrack<UMovieScene3DTransformTrack>(Binding);
+            }
+            UMovieSceneSection* Section = EnsureSection(MS, Track);
+            Section->Modify();
+            TArrayView<FMovieSceneDoubleChannel*> Ch = Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
+            if (Ch.Num() < 9) throw std::runtime_error("Unexpected transform section layout");
 
             if (bLoc)
             {
@@ -399,8 +405,6 @@ void FMCPSequencerCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Section->Modify();
             FMovieSceneFloatChannel* C = Section->GetChannelProxy().GetChannel<FMovieSceneFloatChannel>(0);
             if (!C) throw std::runtime_error("Fade section has no float channel");
-            double Fade = 0.0;
-            if (!Value->TryGetNumber(Fade)) throw std::runtime_error("Fade value must be a number 0-1");
             SetKey(C, Tick, (float)Fade, Interp);
             if (!Section->GetRange().Contains(Tick)) Section->ExpandToFrame(Tick);
             Keyed.Add(MakeShared<FJsonValueString>(TEXT("fade")));

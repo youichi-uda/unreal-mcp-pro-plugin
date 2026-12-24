@@ -50,8 +50,8 @@ static FRotator ParseRot(const FString& S)
 /** A batch in which nothing worked is a failure, not a success with a list of errors. */
 static void RequireAny(int32 Done, const TArray<FString>& Errors)
 {
-    if (!Done && Errors.Num())
-        throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Nothing was changed. ") + FString::Join(Errors, TEXT("; ")))));
+    if (!Done)
+        throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Nothing was changed. ") + (Errors.Num() ? FString::Join(Errors, TEXT("; ")) : FString(TEXT("The list is empty"))))));
 }
 
 void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)

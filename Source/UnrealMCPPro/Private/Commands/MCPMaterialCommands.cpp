@@ -32,6 +32,9 @@ void FMCPMaterialCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString AssetName = GetStr(Params, TEXT("asset_name"), TEXT(""));
         if (AssetPath.IsEmpty()) throw std::runtime_error("asset_path is required");
         if (AssetName.IsEmpty()) throw std::runtime_error("asset_name is required");
+        // Read before anything is made
+        for (const TCHAR* Key : { TEXT("base_color"), TEXT("emissive_color") })
+            if (!GetStr(Params, Key).IsEmpty()) MCPTypeParser::ParseColor(GetStr(Params, Key));
 
         UMaterialFactoryNew* Factory = NewObject<UMaterialFactoryNew>();
 

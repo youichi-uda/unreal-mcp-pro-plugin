@@ -13,6 +13,7 @@
 #include "JsonObjectConverter.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/Package.h"
@@ -107,6 +108,21 @@ namespace MCPPropertyUtils
         return true;
     }
 
+    /** The property that the converter puts this field of a JSON object into. */
+    static const FProperty* FindJsonField(const UStruct* Struct, const FString& Key)
+    {
+        for (TFieldIterator<FProperty> It(Struct); It; ++It)
+            if (Struct->GetAuthoredNameForField(*It).Equals(Key, ESearchCase::IgnoreCase) || It->GetName().Equals(Key, ESearchCase::IgnoreCase)) return *It;
+        return nullptr;
+    }
+
+    static bool NamesObject(const TSharedPtr<FJsonValue>& Value)
+    {
+        if (!Value.IsValid() || Value->Type != EJson::String) return false;
+        const FString Named = Value->AsString().TrimStartAndEnd();
+        return !Named.IsEmpty() && !Named.Equals(TEXT("None"), ESearchCase::IgnoreCase) && !Named.Equals(TEXT("null"), ESearchCase::IgnoreCase);
+    }
+
     /**
      * Is a reference empty although an object was named? The engine clears it when there is no such object and calls that read.
      * Soft references keep the path they were given.
@@ -130,11 +146,31 @@ namespace MCPPropertyUtils
                 if (NamesNoObject(List->Inner, Helper.GetRawPtr(i), (*Items)[i])) return true;
             return false;
         }
+        const TSharedPtr<FJsonObject>* Object = nullptr;
+        if (const FStructProperty* SP = CastField<FStructProperty>(Prop))
+        {
+            if (!Value->TryGetObject(Object) || !Object) return false;
+            for (const auto& Pair : (*Object)->Values)
+                if (const FProperty* Field = FindJsonField(SP->Struct, FString(*Pair.Key)))
+                    if (NamesNoObject(Field, Field->ContainerPtrToValuePtr<void>(ValuePtr), Pair.Value)) return true;
+            return false;
+        }
+        if (const FMapProperty* Map = CastField<FMapProperty>(Prop))
+        {
+            if (!Value->TryGetObject(Object) || !Object || !Map->ValueProp->IsA<FObjectPropertyBase>()) return false;
+            // The entries of a map have no order: is one of them empty that nobody asked to be empty?
+            const FObjectPropertyBase* Ref = CastField<FObjectPropertyBase>(Map->ValueProp);
+            if (Ref->IsA<FSoftObjectProperty>() || Ref->IsA<FLazyObjectProperty>()) return false;
+            int32 MayBeEmpty = 0, Empty = 0;
+            for (const auto& Pair : (*Object)->Values) if (!NamesObject(Pair.Value)) ++MayBeEmpty;
+            FScriptMapHelper Helper(Map, ValuePtr);
+            for (int32 i = 0; i < Helper.GetMaxIndex(); ++i)
+                if (Helper.IsValidIndex(i) && !Ref->GetObjectPropertyValue(Helper.GetValuePtr(i))) ++Empty;
+            return Empty > MayBeEmpty;
+        }
         const FObjectPropertyBase* Ref = CastField<FObjectPropertyBase>(Prop);
-        if (!Ref || Ref->IsA<FSoftObjectProperty>() || Ref->IsA<FLazyObjectProperty>() || Value->Type != EJson::String) return false;
-        const FString Named = Value->AsString().TrimStartAndEnd();
-        return !Named.IsEmpty() && !Named.Equals(TEXT("None"), ESearchCase::IgnoreCase) && !Named.Equals(TEXT("null"), ESearchCase::IgnoreCase)
-            && !Ref->GetObjectPropertyValue(ValuePtr);
+        if (!Ref || Ref->IsA<FSoftObjectProperty>() || Ref->IsA<FLazyObjectProperty>()) return false;
+        return NamesObject(Value) && !Ref->GetObjectPropertyValue(ValuePtr);
     }
 
     /** Is it a whole number that fits in the property? */
@@ -199,22 +235,34 @@ namespace MCPPropertyUtils
         }
         if (const FMapProperty* Map = CastField<FMapProperty>(Prop))
         {
-            TSet<double> Numbers;
+            // "1" and "01", or the names "Player" and "player", are one key, and only one of the two values would stay.
+            // So the keys are compared as what the converter makes of them
+            FProperty* const KeyProp = Map->KeyProp;
+            const FStrProperty* TextKey = CastField<FStrProperty>(KeyProp);
+            TMultiMap<uint32, void*> Keys;
+            ON_SCOPE_EXIT { for (const auto& K : Keys) KeyProp->DestroyAndFreeValue(K.Value); };
             if (Value->TryGetObject(Object) && Object)
                 for (const auto& Pair : (*Object)->Values)
                 {
                     const FString Key(*Pair.Key), At = Where + TEXT(".") + Key;
-                    FString Why = ValueProblem(Map->KeyProp, MakeShared<FJsonValueString>(Key), TEXT("a key of ") + Where);
+                    const TSharedPtr<FJsonValue> KeyValue = MakeShared<FJsonValueString>(Key);
+                    FString Why = ValueProblem(KeyProp, KeyValue, TEXT("a key of ") + Where);
                     if (Why.IsEmpty()) Why = ValueProblem(Map->ValueProp, Pair.Value, At);
-                    // "1" and "01" are one key, and only one of the two values would stay
-                    double D = 0;
-                    if (Why.IsEmpty() && Map->KeyProp->IsA<FNumericProperty>() && MCPTypeParser::ReadNumber(Key, D))
-                    {
-                        bool bThere = false;
-                        Numbers.Add(D, &bThere);
-                        if (bThere) Why = At + TEXT(": this key is there twice");
-                    }
                     if (!Why.IsEmpty()) return Why;
+                    if (!KeyProp->HasAnyPropertyFlags(CPF_HasGetValueTypeHash)) continue;
+                    void* Made = KeyProp->AllocateAndInitializeValue();
+                    if (!FJsonObjectConverter::JsonValueToUProperty(KeyValue, KeyProp, Made, 0, 0))
+                    {
+                        KeyProp->DestroyAndFreeValue(Made);
+                        return FString::Printf(TEXT("%s: could not read the key"), *At);
+                    }
+                    const uint32 Hash = KeyProp->GetValueTypeHash(Made);
+                    TArray<void*> Same;
+                    Keys.MultiFind(Hash, Same);
+                    Keys.Add(Hash, Made);
+                    for (const void* Other : Same)
+                        if (TextKey ? TextKey->GetPropertyValue(Other).Equals(TextKey->GetPropertyValue(Made), ESearchCase::IgnoreCase) : KeyProp->Identical(Other, Made))
+                            return At + TEXT(": this key is there twice");
                 }
             return FString();
         }
@@ -267,15 +315,9 @@ namespace MCPPropertyUtils
         for (const auto& Pair : Values->Values)
         {
             const FString Key(*Pair.Key);
-            const FProperty* Field = nullptr;
+            const FProperty* Field = FindJsonField(Struct, Key);
             TArray<FString> Known;
-            for (TFieldIterator<FProperty> It(Struct); It && !Field; ++It)
-            {
-                // The converter compares with this name
-                const FString Name = Struct->GetAuthoredNameForField(*It);
-                if (Name.Equals(Key, ESearchCase::IgnoreCase) || It->GetName().Equals(Key, ESearchCase::IgnoreCase)) Field = *It;
-                Known.Add(Name);
-            }
+            if (!Field) for (TFieldIterator<FProperty> It(Struct); It; ++It) Known.Add(Struct->GetAuthoredNameForField(*It));
             if (!Field) return FString::Printf(TEXT("%s has no field %s. It has: %s"), *Struct->GetName(), *Key, *FString::Join(Known, TEXT(", ")).Left(2000));
             const FString Why = ValueProblem(Field, Pair.Value, Key);
             if (!Why.IsEmpty()) return Why;
@@ -303,10 +345,10 @@ namespace MCPPropertyUtils
         return Out.ToLower();
     }
 
-    void RequireFreeImport(const FString& FolderPath, const FString& Name, const FString& File)
+    void RequireFreeImport(const FString& FolderPath, const FString& Name, const FString& File, bool bMeshes)
     {
         RequireFreeAsset(FolderPath, Name);
-        // A file with several meshes (or animations) becomes Name_Part1, Name_Part2...; the FBX importer writes over each of them
+        // A file with several meshes, or several animations, becomes Name_Part1, Name_Part2...; the FBX importer writes over each of them
         // whatever the task says. Look which of the assets that begin with Name_ are named in the file.
         FString Folder = FolderPath.IsEmpty() ? TEXT("/Game") : FolderPath;
         while (Folder.EndsWith(TEXT("/"))) Folder.LeftChopInline(1);
@@ -322,36 +364,74 @@ namespace MCPPropertyUtils
         if (Parts.Num() == 0 || !FFileHelper::LoadFileToArray(Bytes, *File, FILEREAD_Silent)) return;
 
         TArray<FString> Taken;
-        const auto Look = [&](int32 Begin, int32 End)
+        int32 Made = 0;
+        const auto TextAt = [&](int32 Begin, int32 End)
         {
             const FUTF8ToTCHAR Text((const ANSICHAR*)Bytes.GetData() + Begin, End - Begin);
-            const FString Part = FString::ConstructFromPtrSize(Text.Get(), Text.Length());
+            return FString::ConstructFromPtrSize(Text.Get(), Text.Length());
+        };
+        const auto UntilQuote = [&](int32 At)
+        {
+            const int32 Most = FMath::Min(Bytes.Num(), At + 512);
+            while (At < Most && Bytes[At] != '"' && Bytes[At] >= 0x20) ++At;
+            return At;
+        };
+        // Bones, lights and empty nodes are models as well, and make no asset
+        const auto Look = [&](const FString& Part, const FString& Type)
+        {
+            if (bMeshes && Type != TEXT("Mesh")) return;
+            ++Made;
             if (const FString* Existing = Parts.Find(PlainName(Part))) Taken.AddUnique(*Existing);
         };
-        // Binary: Name 00 01 Model. Text: "Model::Name"
-        for (const ANSICHAR* Kind : { "Model", "AnimStack" })
+        // Binary: Name 00 01 Model S <length> Mesh. Text: "Model::Name", "Mesh"
+        const ANSICHAR* Kind = bMeshes ? "Model" : "AnimStack";
+        const int32 Len = FCStringAnsi::Strlen(Kind);
+        for (int32 i = 0; i + Len + 2 < Bytes.Num(); ++i)
         {
-            const int32 Len = FCStringAnsi::Strlen(Kind);
-            for (int32 i = 0; i + Len + 2 < Bytes.Num(); ++i)
+            if (Bytes[i] != (uint8)Kind[0] || FMemory::Memcmp(Bytes.GetData() + i, Kind, Len) != 0) continue;
+            const int32 After = i + Len;
+            if (i >= 2 && Bytes[i - 1] == 1 && Bytes[i - 2] == 0)
             {
-                if (Bytes[i] != (uint8)Kind[0] || FMemory::Memcmp(Bytes.GetData() + i, Kind, Len) != 0) continue;
-                if (i >= 2 && Bytes[i - 1] == 1 && Bytes[i - 2] == 0)
+                int32 Begin = i - 2;
+                while (Begin > 0 && i - Begin < 512 && Bytes[Begin - 1] >= 0x20) --Begin;
+                FString Type;
+                if (Bytes[After] == 'S' && After + 5 <= Bytes.Num())
                 {
-                    int32 Begin = i - 2;
-                    while (Begin > 0 && i - Begin < 512 && Bytes[Begin - 1] >= 0x20) --Begin;
-                    Look(Begin, i - 2);
+                    const int32 TypeLen = Bytes[After + 1];
+                    if (Bytes[After + 2] == 0 && Bytes[After + 3] == 0 && Bytes[After + 4] == 0 && After + 5 + TypeLen <= Bytes.Num()) Type = TextAt(After + 5, After + 5 + TypeLen);
                 }
-                else if (Bytes[i + Len] == ':' && Bytes[i + Len + 1] == ':')
-                {
-                    int32 End = i + Len + 2;
-                    while (End < Bytes.Num() && End - i < 512 && Bytes[End] != '"' && Bytes[End] >= 0x20) ++End;
-                    Look(i + Len + 2, End);
-                }
+                Look(TextAt(Begin, i - 2), Type);
+            }
+            else if (i >= 1 && Bytes[i - 1] == '"' && Bytes[After] == ':' && Bytes[After + 1] == ':')
+            {
+                const int32 End = UntilQuote(After + 2);
+                int32 Next = End + 1;
+                while (Next < Bytes.Num() && (Bytes[Next] == ',' || Bytes[Next] == ' ')) ++Next;
+                // A line that only connects two of them has nothing behind the name
+                const bool bRecord = Next > End + 1 && Next < Bytes.Num() && Bytes[Next] == '"';
+                const FString Type = bRecord ? TextAt(Next + 1, UntilQuote(Next + 1)) : FString();
+                if (bRecord && !Type.Contains(TEXT("::"))) Look(TextAt(After + 2, End), Type);
             }
         }
+        // One alone gets the plain name
+        if (Made < 2) return;
         if (Taken.Num())
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The file also makes %s, and there is one already in %s. Pass another name, or replace_existing=true. Nothing was done"),
                 *FString::Join(Taken, TEXT(", ")).Left(2000), *Folder)));
+    }
+
+    /** Many clients hand on arrays and objects as text. */
+    static TSharedPtr<FJsonValue> FromText(const FProperty* Prop, const TSharedPtr<FJsonValue>& Value)
+    {
+        if (Value->Type != EJson::String || Prop->IsA<FStrProperty>() || Prop->IsA<FNameProperty>() || Prop->IsA<FTextProperty>()) return Value;
+        const FString Json = Value->AsString().TrimStartAndEnd();
+        TSharedPtr<FJsonValue> Parsed;
+        if (Json.StartsWith(TEXT("[")) || Json.StartsWith(TEXT("{")))
+        {
+            TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+            if (FJsonSerializer::Deserialize(Reader, Parsed) && Parsed.IsValid()) return Parsed;
+        }
+        return Value;
     }
 
     /** Writes the value; may leave a part of it behind when it fails. */
@@ -363,17 +443,6 @@ namespace MCPPropertyUtils
         const FStructProperty* SP = CastField<FStructProperty>(Prop);
         FString Str;
 
-        // Many clients hand on arrays and objects as text
-        if (!bIsTextLike && Value->Type == EJson::String)
-        {
-            const FString Json = Value->AsString().TrimStartAndEnd();
-            if (Json.StartsWith(TEXT("[")) || Json.StartsWith(TEXT("{")))
-            {
-                TSharedPtr<FJsonValue> Parsed;
-                TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
-                if (FJsonSerializer::Deserialize(Reader, Parsed) && Parsed.IsValid()) Value = Parsed;
-            }
-        }
         if (Value->Type == EJson::Null)
         {
             if (!Prop->IsA<FObjectPropertyBase>()) return false;
@@ -474,7 +543,8 @@ namespace MCPPropertyUtils
         bool bOk = false;
         try
         {
-            bOk = WriteValue(Obj, Prop, New, Value, Reason) && !NamesNoObject(Prop, New, Value);
+            const TSharedPtr<FJsonValue> Plain = FromText(Prop, Value);
+            bOk = WriteValue(Obj, Prop, New, Plain, Reason) && !NamesNoObject(Prop, New, Plain);
         }
         catch (const std::exception& E)
         {
@@ -517,14 +587,15 @@ namespace MCPPropertyUtils
     FString NewObjectProblem(UClass* Class, const TSharedPtr<FJsonObject>& Values)
     {
         TArray<FString> Errors;
-        UObject* Probe = NewObject<UObject>(GetTransientPackage(), Class);
-        if (Values.IsValid())
-            for (const auto& Pair : Values->Values)
-            {
-                FReadValue Read;
-                FString Err;
-                if (!ReadValue(Probe, FString(*Pair.Key), Pair.Value, Read, Err)) Errors.Add(Err);
-            }
+        if (!Values.IsValid() || Values->Values.Num() == 0) return FString();
+        // A class that must be made inside of something else ends the editor when it is made here. Nothing is written to the object
+        UObject* Probe = GetTransientPackage()->IsA(Class->ClassWithin) ? NewObject<UObject>(GetTransientPackage(), Class) : Class->GetDefaultObject();
+        for (const auto& Pair : Values->Values)
+        {
+            FReadValue Read;
+            FString Err;
+            if (!ReadValue(Probe, FString(*Pair.Key), Pair.Value, Read, Err)) Errors.Add(Err);
+        }
         return FString::Join(Errors, TEXT("; "));
     }
 

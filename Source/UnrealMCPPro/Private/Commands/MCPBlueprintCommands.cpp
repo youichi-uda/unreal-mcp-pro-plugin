@@ -186,7 +186,16 @@ namespace MCPBPGraph
         if (Values.IsValid())
             for (const auto& Pair : Values->Values)
             {
-                const FString Why = PinValue(N, FString(*Pair.Key), Pair.Value, false);
+                FString Why = PinValue(N, FString(*Pair.Key), Pair.Value, false);
+                // Spawn Actor, Create Widget, Format Text...: the class, table or format decides which other pins there are.
+                // Nobody can say before it is written whether they take the other values
+                const UEdGraphPin* Pin = FindPin(N, FString(*Pair.Key), EGPD_Input);
+                if (Why.IsEmpty() && Pin && Values->Values.Num() > 1 && !N->IsA<UK2Node_CallFunction>())
+                {
+                    const FName Kind = Pin->PinType.PinCategory;
+                    if (Kind == UEdGraphSchema_K2::PC_Class || Kind == UEdGraphSchema_K2::PC_SoftClass || Kind == UEdGraphSchema_K2::PC_Object || Kind == UEdGraphSchema_K2::PC_Text)
+                        Why = FString::Printf(TEXT("pin '%s' can change the other pins of this node: set it in a call of its own, and then the others"), *FString(*Pair.Key));
+                }
                 if (!Why.IsEmpty()) Errors.Add(Why);
             }
         if (Errors.Num())

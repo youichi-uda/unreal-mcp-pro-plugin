@@ -374,7 +374,7 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         // Here, just before the import: two calls at once both passed the server's look
         const bool bReplace = GetBool(Params, TEXT("replace_existing"), false);
-        if (!bReplace) MCPPropertyUtils::RequireFreeImport(Destination, AssetName, FilePath);
+        if (!bReplace) MCPPropertyUtils::RequireFreeImport(Destination, AssetName, FilePath, /*bMeshes=*/false);
         UAssetImportTask* Task = NewObject<UAssetImportTask>();
         Task->Filename          = FilePath;
         Task->DestinationPath   = Destination;
