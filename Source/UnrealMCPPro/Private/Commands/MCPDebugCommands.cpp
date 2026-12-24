@@ -184,36 +184,4 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetStringField(TEXT("command"), TEXT("profilegpu"));
         return SuccessWithData(Data);
     }));
-
-    // -------------------------------------------------------------------------
-    // get_scene_stats
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("get_scene_stats"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        UWorld* World = GetReadWorld(Params);
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-
-        // Count actors
-        int32 ActorCount = 0;
-        for (TActorIterator<AActor> It(World); It; ++It) ++ActorCount;
-        Data->SetNumberField(TEXT("actor_count"), (double)ActorCount);
-
-        // Streaming level count
-        Data->SetNumberField(TEXT("streaming_level_count"), (double)World->GetStreamingLevels().Num());
-
-        // Engine timing (only meaningful in PIE/game, but still expose)
-        if (GEngine)
-        {
-            Data->SetNumberField(TEXT("fps"), (double)GAverageFPS);
-            Data->SetNumberField(TEXT("delta_time_ms"), (double)(GAverageFPS > 0.f ? 1000.f / GAverageFPS : 0.f));
-        }
-
-        Data->SetStringField(TEXT("map_name"), World->GetMapName());
-        Data->SetStringField(TEXT("note"),
-            TEXT("For triangle/draw-call counts use stat SceneRendering in the viewport console."));
-
-        return SuccessWithData(MarkWorld(Data, World));
-    }));
 }

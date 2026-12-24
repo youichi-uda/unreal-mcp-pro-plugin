@@ -139,6 +139,8 @@ namespace MCPBPGraph
         if (!Values.IsValid()) return;
         const UEdGraphSchema_K2* K2 = GetDefault<UEdGraphSchema_K2>();
         TArray<FString> Errors;
+        // All are read before the first is written: an error must not leave half of them changed
+        TArray<TFunction<void()>> Writes;
         for (const auto& Pair : Values->Values)
         {
             const FString Key(*Pair.Key);
@@ -168,21 +170,22 @@ namespace MCPBPGraph
                 const FString Why = bSoft ? K2->IsPinDefaultValid(Pin, Obj ? Obj->GetPathName() : FString(), nullptr, FText::GetEmpty())
                                           : K2->IsPinDefaultValid(Pin, FString(), Obj, FText::GetEmpty());
                 if (!Why.IsEmpty()) { Errors.Add(FString::Printf(TEXT("pin '%s': %s"), *Key, *Why)); continue; }
-                K2->TrySetDefaultObject(*Pin, Obj);
+                Writes.Add([K2, Pin, Obj]() { K2->TrySetDefaultObject(*Pin, Obj); });
             }
             else if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Text)
             {
-                K2->TrySetDefaultText(*Pin, FText::FromString(Str));
+                Writes.Add([K2, Pin, Str]() { K2->TrySetDefaultText(*Pin, FText::FromString(Str)); });
             }
             else
             {
                 const FString Why = K2->IsPinDefaultValid(Pin, Str, nullptr, FText::GetEmpty());
                 if (!Why.IsEmpty()) { Errors.Add(FString::Printf(TEXT("pin '%s': '%s' is not accepted: %s"), *Key, *Str, *Why)); continue; }
-                K2->TrySetDefaultValue(*Pin, Str);
+                Writes.Add([K2, Pin, Str]() { K2->TrySetDefaultValue(*Pin, Str); });
             }
         }
         if (Errors.Num())
-            throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Pin values not set: ") + FString::Join(Errors, TEXT("; ")))));
+            throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("No pin value was set: ") + FString::Join(Errors, TEXT("; ")))));
+        for (const TFunction<void()>& Write : Writes) Write();
     }
 
     /** Function by "Class.Function" or bare name; searches self, the target component class and common libraries. */
@@ -217,10 +220,18 @@ namespace MCPBPGraph
             TEXT("Blueprint-callable function '%s' not found. Use Class.Function (e.g. KismetSystemLibrary.PrintString, Actor.K2_DestroyActor, SceneComponent.K2_SetRelativeRotation)"), *InName)));
     }
 
-    static void PlaceAfter(UEdGraph* G, UEdGraphNode* N, UEdGraphNode* Prev, const FString& Pos)
+    /** "x,y" or empty. Read before the node is made: FGraphNodeCreator ends the editor when it is left without Finalize(). */
+    static TArray<float> NodePosition(const FString& Pos)
     {
         TArray<float> XY = MCPTypeParser::ExtractNumbers(Pos);
-        if (XY.Num() >= 2) { N->NodePosX = (int32)XY[0]; N->NodePosY = (int32)XY[1]; return; }
+        if (XY.Num() != 0 && XY.Num() != 2)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("cannot read position '%s' as x,y. Nothing was added"), *Pos)));
+        return XY;
+    }
+
+    static void PlaceAfter(UEdGraph* G, UEdGraphNode* N, UEdGraphNode* Prev, const TArray<float>& XY)
+    {
+        if (XY.Num() == 2) { N->NodePosX = (int32)XY[0]; N->NodePosY = (int32)XY[1]; return; }
         if (Prev) { N->NodePosX = Prev->NodePosX + 320; N->NodePosY = Prev->NodePosY; return; }
         int32 MaxY = 0;
         for (UEdGraphNode* O : G->Nodes) if (O && O != N) MaxY = FMath::Max(MaxY, O->NodePosY);
@@ -429,7 +440,11 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (PropName.Equals(TEXT("CollisionProfileName"), ESearchCase::IgnoreCase) || PropName.Equals(TEXT("collision_profile"), ESearchCase::IgnoreCase)
                 || PropName.Equals(TEXT("CollisionProfile"), ESearchCase::IgnoreCase))
             {
+                // All of it, not only the name: a placed actor may have its own responses under the same name ("Custom")
                 const FName OldProfile = Prim->GetCollisionProfileName();
+                const TEnumAsByte<ECollisionChannel> OldType = Prim->GetCollisionObjectType();
+                const ECollisionEnabled::Type OldEnabled = Prim->BodyInstance.GetCollisionEnabled(false);
+                const FCollisionResponseContainer OldResponses = Prim->GetCollisionResponseToChannels();
                 TArray<UObject*> Instances;
                 Prim->GetArchetypeInstances(Instances);
                 Prim->Modify();
@@ -439,7 +454,8 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 {
                     UPrimitiveComponent* Placed = Cast<UPrimitiveComponent>(O);
                     if (!Placed) continue;
-                    const bool bFollow = Placed->GetCollisionProfileName() == OldProfile;
+                    const bool bFollow = Placed->GetCollisionProfileName() == OldProfile && Placed->GetCollisionObjectType() == OldType
+                        && Placed->BodyInstance.GetCollisionEnabled(false) == OldEnabled && Placed->GetCollisionResponseToChannels() == OldResponses;
                     if (bFollow)
                     {
                         Placed->Modify();
@@ -759,12 +775,14 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (!Out) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no such exec output. Nothing was added"), *NodeId(Prev))));
         }
 
+        const TArray<float> Position = NodePosition(GetStr(Params, TEXT("position")));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBPCall", "MCP Add Blueprint Function Node"));
         BP->Modify(); G->Modify();
         FGraphNodeCreator<UK2Node_CallFunction> Creator(*G);
         UK2Node_CallFunction* Call = Creator.CreateNode(false);
         Call->SetFromFunction(Fn);
-        PlaceAfter(G, Call, Prev, GetStr(Params, TEXT("position")));
+        PlaceAfter(G, Call, Prev, Position);
         Creator.Finalize();
 
         // A call that fails half way must not leave its nodes behind: a retry would add them again
@@ -855,8 +873,9 @@ void FMCPBlueprintCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const TSharedPtr<FJsonObject>* Pins = nullptr;
         if (!Params->TryGetObjectField(TEXT("pins"), Pins) || !Pins) throw std::runtime_error("pins ({pin: value}) is required");
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetBPPin", "MCP Set Blueprint Pin Value"));
-        BP->Modify(); N->Modify();
+        N->Modify();
         SetPinDefaults(N, *Pins);
+        BP->Modify();
         FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
         return SuccessWithData(DescribeNode(N));
     }));

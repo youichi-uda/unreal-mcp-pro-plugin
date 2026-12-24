@@ -228,14 +228,22 @@ void FMCPNiagaraCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (!Needs.IsEmpty())
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is of the type %s and needs %s. Nothing was changed"), *Wanted, *Type.GetName(), *Needs)));
 
+        // As it was sent: a float has no room for whole numbers above 16,777,216
+        double Exact = 0;
+        if (bNumber && !Params->TryGetNumberField(TEXT("value"), Exact)) throw std::runtime_error("value is not a number. Nothing was changed");
+        if (Type == FNiagaraTypeDefinition::GetIntDef() && (Exact != FMath::FloorToDouble(Exact) || Exact < MIN_int32 || Exact > MAX_int32))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is a whole number (int32), and %s is not. Nothing was changed"), *Wanted, *FString::SanitizeFloat(Exact))));
+        if (Type == FNiagaraTypeDefinition::GetBoolDef() && Exact != 0 && Exact != 1)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is a bool: value is 0 or 1. Nothing was changed"), *Wanted)));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetNiagaraParam", "MCP Set Niagara Parameter"));
         NC->Modify();
         const FName Name(*Wanted);
         const float Value = GetFloat(Params, TEXT("value")), A = GetFloat(Params, TEXT("a"), 1.f);
         FString Now;
         if      (Type == FNiagaraTypeDefinition::GetFloatDef()) { NC->SetVariableFloat(Name, Value); Now = FString::SanitizeFloat(Value); }
-        else if (Type == FNiagaraTypeDefinition::GetIntDef())   { NC->SetVariableInt(Name, FMath::RoundToInt32(Value)); Now = FString::FromInt(FMath::RoundToInt32(Value)); }
-        else if (Type == FNiagaraTypeDefinition::GetBoolDef())  { NC->SetVariableBool(Name, Value != 0.f); Now = Value != 0.f ? TEXT("true") : TEXT("false"); }
+        else if (Type == FNiagaraTypeDefinition::GetIntDef())   { NC->SetVariableInt(Name, (int32)Exact); Now = FString::FromInt((int32)Exact); }
+        else if (Type == FNiagaraTypeDefinition::GetBoolDef())  { NC->SetVariableBool(Name, Exact != 0); Now = Exact != 0 ? TEXT("true") : TEXT("false"); }
         else if (bVec2)  { NC->SetVariableVec2(Name, FVector2D(R, G)); Now = FVector2D(R, G).ToString(); }
         else if (bVec4)  { NC->SetVariableVec4(Name, FVector4(R, G, B, A)); Now = FVector4(R, G, B, A).ToString(); }
         else if (bColor) { NC->SetVariableLinearColor(Name, FLinearColor(R, G, B, A)); Now = FLinearColor(R, G, B, A).ToString(); }

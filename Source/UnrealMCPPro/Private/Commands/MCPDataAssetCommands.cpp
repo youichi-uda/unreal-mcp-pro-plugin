@@ -102,6 +102,9 @@ void FMCPDataAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no field %s. It has: %s. Nothing was changed"),
                 *RowStruct->GetName(), *FString::Join(Unknown, TEXT(", ")), *FString::Join(Known, TEXT(", ")))));
 
+        const FString Problem = MCPPropertyUtils::JsonProblem(RowStruct, JsonObj);
+        if (!Problem.IsEmpty()) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("row_data: %s. Nothing was changed"), *Problem)));
+
         // Start from the row that is there: AddRow() deletes it, and fields that were not given would fall back to defaults
         FStructOnScope Row(RowStruct);
         const uint8* const* Old = Table->GetRowMap().Find(FName(*RowName));

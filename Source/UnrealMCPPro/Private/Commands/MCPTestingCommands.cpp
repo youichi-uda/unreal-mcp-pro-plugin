@@ -7,6 +7,7 @@
 #include "IAutomationControllerManager.h"
 #include "IAutomationReport.h"
 #include "Misc/Paths.h"
+#include "Misc/PackageName.h"
 #include "Containers/Ticker.h"
 #include "CoreGlobals.h"
 #include "FileHelpers.h"
@@ -18,6 +19,7 @@ static FString GLastTestRunName;
 static bool GTestRunning = false;       // started here, latent commands still to do
 static bool GHaveTestResult = false;    // GLastTestExecInfo comes from a test that ran to its end
 static bool GLastTestPassed = false;
+static FTSTicker::FDelegateHandle GTestTicker;
 
 static void FinishTest()
 {
@@ -47,6 +49,19 @@ static void AddTestResult(const TSharedPtr<FJsonObject>& Data)
         EntryArr.Add(MakeShared<FJsonValueObject>(E));
     }
     Data->SetArrayField(TEXT("entries"), EntryArr);
+}
+
+void FMCPTestingCommands::Shutdown()
+{
+    // The ticker would call code that is gone
+    if (GTestTicker.IsValid()) FTSTicker::GetCoreTicker().RemoveTicker(GTestTicker);
+    GTestTicker.Reset();
+    if (GTestRunning && GIsAutomationTesting && !IsEngineExitRequested())
+    {
+        FAutomationTestFramework::Get().DequeueAllCommands();   // StopTest() asserts while there are any
+        FinishTest();
+    }
+    GTestRunning = false;
 }
 
 void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
@@ -138,7 +153,7 @@ void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         else
         {
             GTestRunning = true;
-            FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) -> bool
+            GTestTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) -> bool
             {
                 if (GIsAutomationTesting && !FAutomationTestFramework::Get().ExecuteLatentCommands())
                     return true;   // again next frame
@@ -202,17 +217,23 @@ void FMCPTestingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString MapPath = GetStr(Params, TEXT("map"), TEXT(""));
         if (MapPath.IsEmpty()) throw std::runtime_error("map is required");
 
-        // LoadMap() with a path throws away unsaved changes without asking
-        TArray<UPackage*> Dirty;
-        FEditorFileUtils::GetDirtyWorldPackages(Dirty);
-        if (Dirty.Num() > 0)
-            throw std::runtime_error("The current level has unsaved changes. Call save_level first, or load_level with save_current=true or discard_unsaved=true.");
-
-        const bool bLoaded = FEditorFileUtils::LoadMap(MapPath, false, true);
-        if (!bLoaded)
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load map: %s"), *MapPath)));
-
         if (!GEditor) throw std::runtime_error("GEditor not available");
+
+        // The server opens the map with load_level first. Opening it again would run its start twice, and stop here
+        // when that marked it as changed, with the level before closed already.
+        FString Wanted = FPackageName::ObjectPathToPackageName(MapPath);
+        Wanted.RemoveFromEnd(TEXT(".umap"));
+        const UWorld* Open = GetEditorWorld();
+        if (!Open || !Open->GetOutermost()->GetName().Equals(Wanted, ESearchCase::IgnoreCase))
+        {
+            // LoadMap() with a path throws away unsaved changes without asking
+            TArray<UPackage*> Dirty;
+            FEditorFileUtils::GetDirtyWorldPackages(Dirty);
+            if (Dirty.Num() > 0)
+                throw std::runtime_error("The current level has unsaved changes. Call save_level first, or load_level with save_current=true or discard_unsaved=true.");
+            if (!FEditorFileUtils::LoadMap(MapPath, false, true))
+                throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to load map: %s"), *MapPath)));
+        }
 
         FRequestPlaySessionParams PIEParams;
         PIEParams.WorldType = EPlaySessionWorldType::PlayInEditor;

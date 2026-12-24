@@ -15,6 +15,13 @@
 
 namespace MCPLevel
 {
+    /** Here, just before the file is written: the server's look cannot see what another call does meanwhile. */
+    static void RequireFreePath(const FString& PackageName, bool bOverwrite)
+    {
+        if (!bOverwrite && FPackageName::DoesPackageExist(PackageName))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s already exists and would be replaced on disk. Pass another path, or overwrite=true. Nothing was done"), *PackageName)));
+    }
+
     static FString DirtyNames(const TArray<UPackage*>& Packages)
     {
         TArray<FString> Names;
@@ -165,6 +172,8 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (Path.EndsWith(TEXT(".umap"))) Path.LeftChopInline(5);
             if (!FPackageName::IsValidLongPackageName(Path))
                 throw std::runtime_error("path must be a long package name such as /Game/Maps/MyLevel");
+            // Saving the open level under its own name is an ordinary save
+            if (!World->GetOutermost()->GetName().Equals(Path, ESearchCase::IgnoreCase)) MCPLevel::RequireFreePath(Path, GetBool(Params, TEXT("overwrite"), false));
             const FString Filename = FPackageName::LongPackageNameToFilename(Path, FPackageName::GetMapPackageExtension());
             bSuccess = FEditorFileUtils::SaveMap(World, Filename);
         }
@@ -205,6 +214,7 @@ void FMCPLevelCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (SavePackage.EndsWith(TEXT(".umap"))) SavePackage.LeftChopInline(5);
         if (!SavePackage.IsEmpty() && !FPackageName::IsValidLongPackageName(SavePackage))
             throw std::runtime_error("path must be like /Game/Maps/MyLevel");
+        if (!SavePackage.IsEmpty()) MCPLevel::RequireFreePath(SavePackage, GetBool(Params, TEXT("overwrite"), false));
 
         static const TMap<FString, FString> Templates = {
             { TEXT("default"),   TEXT("/Engine/Maps/Templates/Template_Default") },

@@ -40,6 +40,12 @@ namespace MCPPropertyUtils
     bool SetDefaultFromJson(UObject* Template, const FString& Name, const TSharedPtr<FJsonValue>& Value, FString& OutError,
         int32& OutUpdated, int32& OutOwnValue);
 
+    /**
+     * What the engine's JSON converter would pass over or change without a word: a field that the struct does not have,
+     * 3.5 or 300 for a byte, "abc" for a number, at any depth. Empty if there is nothing.
+     */
+    FString JsonProblem(const UStruct* Struct, const TSharedPtr<FJsonObject>& Values);
+
     /** Export a property value as Unreal text. */
     FString ExportValue(UObject* Obj, FProperty* Prop);
 
@@ -52,6 +58,9 @@ namespace MCPPropertyUtils
      * Factory may be passed pre-configured (e.g. a "copy from" property set).
      */
     UObject* CreateAsset(UClass* AssetClass, const FString& Name, const FString& FolderPath, UFactory* Factory = nullptr);
+
+    /** Throws if there is an asset of this name in the folder, saved or not. */
+    void RequireFreeAsset(const FString& FolderPath, const FString& Name);
 
     /**
      * The name for NewObject(). NewObject() with a name that is in use rebuilds the old object in place,

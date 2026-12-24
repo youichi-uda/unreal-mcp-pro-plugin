@@ -1,4 +1,5 @@
 #include "Commands/MCPSkeletalMeshCommands.h"
+#include "MCPPropertyUtils.h"
 #include "Editor.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/Skeleton.h"
@@ -159,6 +160,8 @@ void FMCPSkeletalMeshCommands::Register(TSharedRef<FMCPCommandRouter> Router)
                     TEXT("Skeleton not found: %s"), *SkeletonPath)));
         }
 
+        // Here, just before the import: two calls at once both passed the server's look
+        if (!GetBool(Params, TEXT("replace_existing"), false)) MCPPropertyUtils::RequireFreeAsset(Destination, AssetName);
         UAssetImportTask* Task = NewObject<UAssetImportTask>();
         Task->Filename          = FilePath;
         Task->DestinationPath   = Destination;

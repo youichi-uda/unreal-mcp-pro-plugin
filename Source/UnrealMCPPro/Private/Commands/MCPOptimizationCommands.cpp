@@ -33,8 +33,7 @@ void FMCPOptimizationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     Router->Register(TEXT("get_scene_stats"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
-        UWorld* World = GetEditorWorld();
-        if (!World) throw std::runtime_error("No editor world available");
+        UWorld* World = GetReadWorld(Params);
 
         int32 TotalActors = 0;
         int32 StaticMeshActors = 0;
@@ -68,7 +67,7 @@ void FMCPOptimizationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Data->SetNumberField(TEXT("static_mesh_instances"),  (double)TotalInstances);
         Data->SetStringField(TEXT("level"),                  World->GetCurrentLevel()
             ? World->GetCurrentLevel()->GetPathName() : TEXT("None"));
-        return SuccessWithData(Data);
+        return SuccessWithData(MarkWorld(Data, World));
     }));
 
     // get_texture_stats

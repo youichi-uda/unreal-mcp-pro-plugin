@@ -340,6 +340,27 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
             return Name;
         };
 
+        // Read before anything is made
+        const FString EnumName  = GetStr(Params, TEXT("enum"));
+        const FString BaseClass = GetStr(Params, TEXT("base_class"));
+        UEnum* Enum = nullptr;
+        if (KeyType == TEXT("Enum"))
+        {
+            const bool bExists = BB->Keys.ContainsByPredicate([&KeyName](const FBlackboardEntry& E) { return E.EntryName == FName(*KeyName); });
+            if (EnumName.IsEmpty() && !bExists) throw std::runtime_error("An Enum key needs enum: the path of an enum asset or /Script/Module.EnumName. Nothing was changed");
+            if (!EnumName.IsEmpty()) Enum = EnumName.StartsWith(TEXT("/"))
+                ? LoadObject<UEnum>(nullptr, *EnumName, nullptr, LOAD_NoWarn | LOAD_Quiet)
+                : FindFirstObject<UEnum>(*EnumName, EFindFirstObjectOptions::NativeFirst);
+            if (!Enum && !EnumName.IsEmpty()) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Enum not found: %s. Nothing was changed"), *EnumName)));
+        }
+        else if (!EnumName.IsEmpty()) throw std::runtime_error("enum is only for a key of the type Enum. Nothing was changed");
+        UClass* Base = nullptr;
+        if (!BaseClass.IsEmpty())
+        {
+            if (KeyType != TEXT("Object") && KeyType != TEXT("Class")) throw std::runtime_error("base_class is only for a key of the type Object or Class. Nothing was changed");
+            Base = MCPPropertyUtils::RequireClass(BaseClass, UObject::StaticClass());
+        }
+
         // Check if key already exists
         for (const FBlackboardEntry& Entry : BB->Keys)
         {
@@ -348,6 +369,15 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
                 const FString Is = TypeName(Entry.KeyType);
                 if (!Is.Equals(KeyType, ESearchCase::IgnoreCase))
                     throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The key '%s' exists and is a %s, not a %s. Nothing was changed"), *KeyName, *Is, *KeyType)));
+                // An enum or a class that was named must be the one it has
+                const UBlackboardKeyType_Enum* EnumKey = Cast<UBlackboardKeyType_Enum>(Entry.KeyType);
+                const UBlackboardKeyType_Object* ObjectKey = Cast<UBlackboardKeyType_Object>(Entry.KeyType);
+                const UBlackboardKeyType_Class* ClassKey = Cast<UBlackboardKeyType_Class>(Entry.KeyType);
+                const UObject* Has = EnumKey ? (const UObject*)EnumKey->EnumType : ObjectKey ? (const UObject*)ObjectKey->BaseClass : ClassKey ? (const UObject*)ClassKey->BaseClass : nullptr;
+                const UObject* Asked = Enum ? (const UObject*)Enum : (const UObject*)Base;
+                if (Asked && Asked != Has)
+                    throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("The key '%s' exists and is for %s, not %s. Nothing was changed"),
+                        *KeyName, Has ? *Has->GetPathName() : TEXT("nothing"), *Asked->GetPathName())));
                 TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
                 Data->SetStringField(TEXT("key_name"), KeyName);
                 Data->SetStringField(TEXT("key_type"), Is);
@@ -359,26 +389,6 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         // Add new key
         FBlackboardEntry NewEntry;
         NewEntry.EntryName = FName(*KeyName);
-
-        // Read before anything is made
-        const FString EnumName  = GetStr(Params, TEXT("enum"));
-        const FString BaseClass = GetStr(Params, TEXT("base_class"));
-        UEnum* Enum = nullptr;
-        if (KeyType == TEXT("Enum"))
-        {
-            if (EnumName.IsEmpty()) throw std::runtime_error("An Enum key needs enum: the path of an enum asset or /Script/Module.EnumName. Nothing was changed");
-            Enum = EnumName.StartsWith(TEXT("/"))
-                ? LoadObject<UEnum>(nullptr, *EnumName, nullptr, LOAD_NoWarn | LOAD_Quiet)
-                : FindFirstObject<UEnum>(*EnumName, EFindFirstObjectOptions::NativeFirst);
-            if (!Enum) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Enum not found: %s. Nothing was changed"), *EnumName)));
-        }
-        else if (!EnumName.IsEmpty()) throw std::runtime_error("enum is only for a key of the type Enum. Nothing was changed");
-        UClass* Base = nullptr;
-        if (!BaseClass.IsEmpty())
-        {
-            if (KeyType != TEXT("Object") && KeyType != TEXT("Class")) throw std::runtime_error("base_class is only for a key of the type Object or Class. Nothing was changed");
-            Base = MCPPropertyUtils::RequireClass(BaseClass, UObject::StaticClass());
-        }
 
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "SetBBKey", "MCP Set Blackboard Key"));
         BB->Modify();

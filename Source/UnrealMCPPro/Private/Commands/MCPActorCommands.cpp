@@ -379,6 +379,8 @@ void FMCPActorCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         AActor* Duplicate = Sub->DuplicateActor(Actor, nullptr, Offset);
         if (!Duplicate) throw std::runtime_error("DuplicateActor returned null");
+        const FString NewLabel = GetStr(Params, TEXT("new_label"));
+        if (!NewLabel.IsEmpty()) Duplicate->SetActorLabel(NewLabel);   // in the same undo step
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("actor_label"), Duplicate->GetActorLabel());

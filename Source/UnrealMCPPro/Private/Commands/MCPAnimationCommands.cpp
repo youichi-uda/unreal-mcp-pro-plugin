@@ -373,6 +373,8 @@ void FMCPAnimationCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
                 TEXT("Skeleton not found: %s"), *SkeletonPath)));
 
+        // Here, just before the import: two calls at once both passed the server's look
+        if (!GetBool(Params, TEXT("replace_existing"), false)) MCPPropertyUtils::RequireFreeAsset(Destination, AssetName);
         UAssetImportTask* Task = NewObject<UAssetImportTask>();
         Task->Filename          = FilePath;
         Task->DestinationPath   = Destination;

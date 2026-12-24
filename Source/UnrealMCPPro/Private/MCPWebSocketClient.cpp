@@ -101,6 +101,8 @@ void FMCPWebSocketClient::TryConnect()
         // on a WebSocket) tells the MCP server the connection comes from the editor plugin.
         TMap<FString, FString> UpgradeHeaders;
         UpgradeHeaders.Add(TEXT("X-Unreal-MCP-Client"), TEXT("UnrealMCPPro"));
+        // Which editor this is: the server keeps to the first one, and takes the same one back at once
+        UpgradeHeaders.Add(TEXT("X-Unreal-MCP-Editor"), FApp::GetInstanceId().ToString());
         TSharedPtr<IWebSocket> WebSocket = FWebSocketsModule::Get().CreateWebSocket(Url, TEXT("ws"), UpgradeHeaders);
 
         int32 CapturedPort = Port;

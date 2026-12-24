@@ -1,4 +1,5 @@
 #include "Commands/MCPStaticMeshCommands.h"
+#include "MCPPropertyUtils.h"
 #include "Editor.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshAttributes.h"
@@ -354,6 +355,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
         }
 
         // Build import task
+        // Here, just before the import: two calls at once both passed the server's look
+        if (!GetBool(Params, TEXT("replace_existing"), false)) MCPPropertyUtils::RequireFreeAsset(Destination, AssetName);
         UAssetImportTask* Task = NewObject<UAssetImportTask>();
         Task->Filename          = FilePath;
         Task->DestinationPath   = Destination;

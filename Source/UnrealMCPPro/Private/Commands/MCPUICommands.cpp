@@ -103,14 +103,15 @@ void FMCPUICommands::Register(TSharedRef<FMCPCommandRouter> Router)
         Tree->SetFlags(RF_Transactional);
         Tree->Modify();
 
+        UWidget* NewWidget = Tree->ConstructWidget<UWidget>(WidgetClass, NewName);
+        if (!NewWidget)
+            throw std::runtime_error("Failed to construct widget");
+        // After it: the name made for the canvas could be the one that was asked for
         if (!Panel && !WidgetClass->IsChildOf(UPanelWidget::StaticClass()))
         {
             Panel = Tree->ConstructWidget<UPanelWidget>(UCanvasPanel::StaticClass(), MCPPropertyUtils::FreeObjectName(Tree, UCanvasPanel::StaticClass(), FString()));
             Tree->RootWidget = Panel;
         }
-        UWidget* NewWidget = Tree->ConstructWidget<UWidget>(WidgetClass, NewName);
-        if (!NewWidget)
-            throw std::runtime_error("Failed to construct widget");
 
         if (Panel)
         {

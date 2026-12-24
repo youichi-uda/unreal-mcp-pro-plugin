@@ -129,6 +129,116 @@ namespace MCPPropertyUtils
             && !Ref->GetObjectPropertyValue(ValuePtr);
     }
 
+    /** Is it a whole number that fits in the property? */
+    static bool FitsInteger(const FNumericProperty* Num, double D)
+    {
+        if (D != FMath::FloorToDouble(D)) return false;
+        const bool bSigned = Num->IsA<FInt8Property>() || Num->IsA<FInt16Property>() || Num->IsA<FIntProperty>() || Num->IsA<FInt64Property>();
+        const double End = FMath::Pow(2.0, (double)(8 * Num->GetSize() / Num->ArrayDim - (bSigned ? 1 : 0)));
+        return D < End && D >= (bSigned ? -End : 0.0);
+    }
+
+    static FString ValueProblem(const FProperty* Prop, const TSharedPtr<FJsonValue>& Value, const FString& Where)
+    {
+        if (!Prop || !Value.IsValid() || Value->Type == EJson::Null) return FString();
+        const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+        const TSharedPtr<FJsonObject>* Object = nullptr;
+        const FArrayProperty* List = CastField<FArrayProperty>(Prop);
+        const FSetProperty* Set = CastField<FSetProperty>(Prop);
+        if (List || Set)
+        {
+            if (Value->TryGetArray(Items) && Items)
+                for (int32 i = 0; i < Items->Num(); ++i)
+                {
+                    const FString Why = ValueProblem(List ? List->Inner : Set->ElementProp, (*Items)[i], FString::Printf(TEXT("%s[%d]"), *Where, i));
+                    if (!Why.IsEmpty()) return Why;
+                }
+            return FString();   // the converter refuses the rest
+        }
+        if (const FMapProperty* Map = CastField<FMapProperty>(Prop))
+        {
+            if (Value->TryGetObject(Object) && Object)
+                for (const auto& Pair : (*Object)->Values)
+                {
+                    const FString Why = ValueProblem(Map->ValueProp, Pair.Value, Where + TEXT(".") + FString(*Pair.Key));
+                    if (!Why.IsEmpty()) return Why;
+                }
+            return FString();
+        }
+        if (const FStructProperty* SP = CastField<FStructProperty>(Prop))
+        {
+            // These two take any field
+            const FString Name = SP->Struct->GetName();
+            if (Name == TEXT("InstancedStruct") || Name == TEXT("JsonObjectWrapper")) return FString();
+            if (!Value->TryGetObject(Object) || !Object) return FString();
+            const FString Why = JsonProblem(SP->Struct, *Object);
+            return Why.IsEmpty() ? Why : Where + TEXT(": ") + Why;
+        }
+
+        const FNumericProperty* Num = CastField<FNumericProperty>(Prop);
+        const FBoolProperty* Bool = CastField<FBoolProperty>(Prop);
+        const FEnumProperty* Enum = CastField<FEnumProperty>(Prop);
+        if (!Num && !Bool && !Enum) return FString();
+        FString Text;
+        const bool bText = Value->Type == EJson::String;
+        const auto Wrong = [&](const TCHAR* What)
+        {
+            if (!Value->TryGetString(Text)) Text = TEXT("the value");
+            return FString::Printf(TEXT("%s: '%s' is not %s"), *Where, *Text.Left(200), What);
+        };
+        if (Value->Type == EJson::Array || Value->Type == EJson::Object) return Wrong(TEXT("a single value"));
+        if (Bool)
+        {
+            double D = 0;
+            if (Value->Type == EJson::Number) return Value->TryGetNumber(D) && (D == 0 || D == 1) ? FString() : Wrong(TEXT("true or false"));
+            if (!bText) return FString();
+            Text = Value->AsString().TrimStartAndEnd();
+            return Text.Equals(TEXT("true"), ESearchCase::IgnoreCase) || Text.Equals(TEXT("false"), ESearchCase::IgnoreCase) || Text == TEXT("0") || Text == TEXT("1")
+                ? FString() : Wrong(TEXT("true or false"));
+        }
+        // The name of an enum value: the converter knows them, and says so if not
+        if (bText && (Enum || Num->IsEnum())) return FString();
+        double D = 0;
+        if (Value->Type == EJson::Boolean || !(bText ? MCPTypeParser::ReadNumber(Value->AsString(), D) : Value->TryGetNumber(D))) return Wrong(TEXT("a number"));
+        if (Enum)
+            return Enum->GetEnum()->IsValidEnumValue((int64)D) && D == FMath::FloorToDouble(D) ? FString() : Wrong(*(TEXT("a value of ") + Enum->GetEnum()->GetName()));
+        if (Num->IsInteger() && !FitsInteger(Num, D)) return Wrong(*FString::Printf(TEXT("a whole number that fits in %s"), *Num->GetCPPType()));
+        return FString();
+    }
+
+    FString JsonProblem(const UStruct* Struct, const TSharedPtr<FJsonObject>& Values)
+    {
+        if (!Struct || !Values.IsValid()) return FString();
+        for (const auto& Pair : Values->Values)
+        {
+            const FString Key(*Pair.Key);
+            const FProperty* Field = nullptr;
+            TArray<FString> Known;
+            for (TFieldIterator<FProperty> It(Struct); It && !Field; ++It)
+            {
+                // The converter compares with this name
+                const FString Name = Struct->GetAuthoredNameForField(*It);
+                if (Name.Equals(Key, ESearchCase::IgnoreCase) || It->GetName().Equals(Key, ESearchCase::IgnoreCase)) Field = *It;
+                Known.Add(Name);
+            }
+            if (!Field) return FString::Printf(TEXT("%s has no field %s. It has: %s"), *Struct->GetName(), *Key, *FString::Join(Known, TEXT(", ")).Left(2000));
+            const FString Why = ValueProblem(Field, Pair.Value, Key);
+            if (!Why.IsEmpty()) return Why;
+        }
+        return FString();
+    }
+
+    void RequireFreeAsset(const FString& FolderPath, const FString& Name)
+    {
+        FString Folder = FolderPath.IsEmpty() ? TEXT("/Game") : FolderPath;
+        while (Folder.EndsWith(TEXT("/"))) Folder.LeftChopInline(1);
+        const FString PackageName = Folder / Name;
+        if (!FPackageName::IsValidLongPackageName(PackageName))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is not a content path such as /Game/Meshes/Rock. Nothing was done"), *PackageName)));
+        if (FPackageName::DoesPackageExist(PackageName) || IsValid(FindObject<UObject>(nullptr, *(PackageName + TEXT(".") + Name))))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s already exists. Pass another name, or replace_existing=true. Nothing was done"), *PackageName)));
+    }
+
     /** Writes the value; may leave a part of it behind when it fails. */
     static bool WriteValue(UObject* Obj, FProperty* Prop, void* ValuePtr, TSharedPtr<FJsonValue> Value, FText& OutReason)
     {
@@ -164,7 +274,11 @@ namespace MCPPropertyUtils
             return Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None) != nullptr;
 
         if (bIsTextLike || !Value->TryGetString(Str) || Value->Type != EJson::String)
+        {
+            const FString Why = ValueProblem(Prop, Value, Prop->GetName());
+            if (!Why.IsEmpty()) { OutReason = FText::FromString(Why); return false; }
             return FJsonObjectConverter::JsonValueToUProperty(Value, Prop, ValuePtr, 0, 0, false, &OutReason);
+        }
 
         Str.TrimStartAndEndInline();
         if (bScalar)
@@ -183,6 +297,8 @@ namespace MCPPropertyUtils
             const TCHAR* End = Str.IsEmpty() ? nullptr : Prop->ImportText_Direct(*Str, ValuePtr, Obj, PPF_None);
             if (!End) return false;
             if (Num && FChar::IsAlpha(Str[0])) return true;   // the name of an enum value
+            double D = 0;
+            if (Num && MCPTypeParser::ReadNumber(Str, D) && !FitsInteger(Num, D)) return false;
             while (FChar::IsWhitespace(*End)) ++End;
             return *End == 0;
         }
@@ -204,10 +320,6 @@ namespace MCPPropertyUtils
             return false;
         }
 
-        Obj->Modify();
-#if WITH_EDITOR
-        Obj->PreEditChange(Prop);
-#endif
         FProperty* const OuterProp = Prop;
         void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(Obj);
         // Wrapper structs such as FValueOrBBKey_Float (BT node values in 5.5+): a plain number/bool/string
@@ -223,22 +335,34 @@ namespace MCPPropertyUtils
                 ValuePtr = Inner->ContainerPtrToValuePtr<void>(ValuePtr);
             }
         }
-        // A value that cannot be read must leave the old one: a wrong asset path clears the reference
-        void* Old = Prop->AllocateAndInitializeValue();
-        Prop->CopyCompleteValue(Old, ValuePtr);
+        // Read into a copy. A value that cannot be read leaves the old one (a wrong asset path clears the reference), and
+        // the object is not touched at all: no unsaved mark, no undo step, no construction script
+        void* New = Prop->AllocateAndInitializeValue();
+        Prop->CopyCompleteValue(New, ValuePtr);
         FText Reason;
         bool bOk = false;
         try
         {
-            bOk = WriteValue(Obj, Prop, ValuePtr, Value, Reason) && !NamesNoObject(Prop, ValuePtr, Value);
+            bOk = WriteValue(Obj, Prop, New, Value, Reason) && !NamesNoObject(Prop, New, Value);
         }
         catch (const std::exception& E)
         {
             Reason = FText::FromString(UTF8_TO_TCHAR(E.what()));
         }
-        if (!bOk)
+        if (bOk)
         {
-            Prop->CopyCompleteValue(ValuePtr, Old);
+            Obj->Modify();
+#if WITH_EDITOR
+            Obj->PreEditChange(OuterProp);
+#endif
+            Prop->CopyCompleteValue(ValuePtr, New);
+#if WITH_EDITOR
+            FPropertyChangedEvent Event(OuterProp, EPropertyChangeType::ValueSet);
+            Obj->PostEditChangeProperty(Event);
+#endif
+        }
+        else
+        {
             FString Given;
             if (!Value->TryGetString(Given)) Given = TEXT("the value");
             FString Hint;
@@ -247,11 +371,7 @@ namespace MCPPropertyUtils
             OutError = FString::Printf(TEXT("%s: could not read '%s' as %s%s%s. The old value was kept"), *Name, *Given.Left(200), *Prop->GetCPPType(), *Hint,
                 Reason.IsEmpty() ? TEXT("") : *(TEXT(": ") + Reason.ToString()));
         }
-        Prop->DestroyAndFreeValue(Old);
-#if WITH_EDITOR
-        FPropertyChangedEvent Event(OuterProp, EPropertyChangeType::ValueSet);
-        Obj->PostEditChangeProperty(Event);
-#endif
+        Prop->DestroyAndFreeValue(New);
         return bOk;
     }
 
