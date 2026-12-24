@@ -92,21 +92,15 @@ namespace MCPSequencerHelpers
         if (V->TryGetString(Str))
         {
             TArray<float> N = MCPTypeParser::ExtractNumbers(Str);
-            if (N.Num() < 3) return false;
+            if (N.Num() != 3) return false;
             Out = FVector(N[0], N[1], N[2]);
             return true;
         }
-        if (V->TryGetArray(Arr) && Arr && Arr->Num() >= 3)
-        {
-            Out = FVector((*Arr)[0]->AsNumber(), (*Arr)[1]->AsNumber(), (*Arr)[2]->AsNumber());
-            return true;
-        }
+        if (V->TryGetArray(Arr) && Arr)
+            return Arr->Num() == 3 && (*Arr)[0]->TryGetNumber(Out.X) && (*Arr)[1]->TryGetNumber(Out.Y) && (*Arr)[2]->TryGetNumber(Out.Z);
         const TSharedPtr<FJsonObject>* Obj = nullptr;
         if (V->TryGetObject(Obj) && Obj && Obj->IsValid())
-        {
-            Out = FVector((*Obj)->GetNumberField(TEXT("x")), (*Obj)->GetNumberField(TEXT("y")), (*Obj)->GetNumberField(TEXT("z")));
-            return true;
-        }
+            return (*Obj)->TryGetNumberField(TEXT("x"), Out.X) && (*Obj)->TryGetNumberField(TEXT("y"), Out.Y) && (*Obj)->TryGetNumberField(TEXT("z"), Out.Z);
         return false;
     }
 
@@ -350,14 +344,22 @@ void FMCPSequencerCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             TArrayView<FMovieSceneDoubleChannel*> Ch = Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
             if (Ch.Num() < 9) throw std::runtime_error("Unexpected transform section layout");
 
-            FVector Loc, Rot, Scale;
+            FVector Loc = FVector::ZeroVector, Rot = FVector::ZeroVector, Scale = FVector::OneVector;
             bool bLoc = false, bRot = false, bScale = false;
             const TSharedPtr<FJsonObject>* Obj = nullptr;
             if (Value->TryGetObject(Obj) && Obj && Obj->IsValid())
             {
-                bLoc   = ParseTriple((*Obj)->TryGetField(TEXT("location")), Loc);
-                bRot   = ParseTriple((*Obj)->TryGetField(TEXT("rotation")), Rot);   // pitch,yaw,roll
-                bScale = ParseTriple((*Obj)->TryGetField(TEXT("scale")),    Scale);
+                // One part that cannot be read stops all of it: the other keys would look like the whole job
+                auto Part = [&](const TCHAR* Name, FVector& Out)
+                {
+                    const TSharedPtr<FJsonValue> V = (*Obj)->TryGetField(Name);
+                    if (!V.IsValid() || V->IsNull()) return false;
+                    if (!ParseTriple(V, Out)) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' must be three numbers. No key was added"), Name)));
+                    return true;
+                };
+                bLoc   = Part(TEXT("location"), Loc);
+                bRot   = Part(TEXT("rotation"), Rot);   // pitch,yaw,roll
+                bScale = Part(TEXT("scale"),    Scale);
             }
             else
             {

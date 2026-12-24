@@ -114,76 +114,11 @@ void FMCPDebugCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     }));
 
     // -------------------------------------------------------------------------
-    // set_show_flag
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("set_show_flag"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        const FString FlagName = GetStr(Params, TEXT("flag"),    TEXT(""));
-        const bool    bEnabled = GetBool(Params, TEXT("enabled"), true);
-
-        if (FlagName.IsEmpty()) throw std::runtime_error("flag is required");
-        if (FEngineShowFlags::FindIndexByName(*FlagName) == INDEX_NONE)
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("There is no show flag '%s' (e.g. Bloom, Fog, Grid, Collision, Lighting). Nothing was changed"), *FlagName)));
-
-        // Set the show flag on all active viewport clients
-        bool bApplied = false;
-        for (FEditorViewportClient* VC : GEditor->GetAllViewportClients())
-        {
-            if (!VC) continue;
-
-            // Build the command: "ShowFlag.<FlagName> <0|1>"
-            const FString Cmd = FString::Printf(TEXT("ShowFlag.%s %d"), *FlagName, bEnabled ? 1 : 0);
-            GEngine->Exec(VC->GetWorld(), *Cmd);
-            VC->Invalidate();
-            bApplied = true;
-        }
-
-        if (!bApplied)
-        {
-            // Fallback: use GEngine Exec on editor world
-            if (GEngine && GEditor)
-            {
-                UWorld* World = GEditor->GetEditorWorldContext().World();
-                const FString Cmd = FString::Printf(TEXT("ShowFlag.%s %d"), *FlagName, bEnabled ? 1 : 0);
-                GEngine->Exec(World, *Cmd);
-                bApplied = true;
-            }
-        }
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("flag"),    FlagName);
-        Data->SetBoolField  (TEXT("enabled"), bEnabled);
-        Data->SetBoolField  (TEXT("applied"), bApplied);
-        return SuccessWithData(Data);
-    }));
-
-    // -------------------------------------------------------------------------
     // get_output_log
     // -------------------------------------------------------------------------
     Router->Register(TEXT("get_output_log"), FMCPCommandHandler::CreateLambda(
         [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
     {
         return SuccessWithData(ReadLog(GetInt(Params, TEXT("count"), 50), GetStr(Params, TEXT("filter"), TEXT(""))));
-    }));
-
-    // -------------------------------------------------------------------------
-    // profile_scene
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("profile_scene"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        if (!GEngine) throw std::runtime_error("GEngine not available");
-
-        UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
-
-        // Trigger a GPU profile dump
-        GEngine->Exec(World, TEXT("profilegpu"));
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetStringField(TEXT("status"),
-            TEXT("GPU profile initiated. Results written to log. Use get_console_log to retrieve."));
-        Data->SetStringField(TEXT("command"), TEXT("profilegpu"));
-        return SuccessWithData(Data);
     }));
 }

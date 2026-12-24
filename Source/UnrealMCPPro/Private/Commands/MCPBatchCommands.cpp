@@ -47,6 +47,13 @@ static FRotator ParseRot(const FString& S)
     return FRotator::ZeroRotator;
 }
 
+/** A batch in which nothing worked is a failure, not a success with a list of errors. */
+static void RequireAny(int32 Done, const TArray<FString>& Errors)
+{
+    if (!Done && Errors.Num())
+        throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Nothing was changed. ") + FString::Join(Errors, TEXT("; ")))));
+}
+
 void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
     // -------------------------------------------------------------------------
@@ -140,6 +147,7 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             SpawnedArr.Add(MakeShared<FJsonValueObject>(R));
         }
 
+        RequireAny(SpawnedArr.Num(), Errors);
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField (TEXT("spawned"), SpawnedArr);
         Data->SetNumberField(TEXT("count"),   (double)SpawnedArr.Num());
@@ -224,6 +232,7 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (Applied.Num() == 0)
             throw std::runtime_error(TCHAR_TO_UTF8(*(TEXT("Nothing was changed. ") + FString::Join(Errors, TEXT("; ")).Left(2000))));
 
+        RequireAny(Applied.Num(), Errors);
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetNumberField(TEXT("applied_count"), (double)Applied.Num());
 
@@ -356,6 +365,7 @@ void FMCPBatchCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             Results.Add(MakeShared<FJsonValueObject>(R));
         }
 
+        RequireAny(Results.Num(), Errors);
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetArrayField (TEXT("results"), Results);
         Data->SetNumberField(TEXT("count"),   (double)Results.Num());

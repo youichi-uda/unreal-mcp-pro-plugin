@@ -291,6 +291,8 @@ void FMCPPhysicsCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         {
             if (!Comp) continue;
             Comp->Modify();
+            // Or the mesh asset puts its own collision back the next time the component is registered
+            if (UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Comp)) Mesh->bUseDefaultCollision = false;
             Comp->SetCollisionResponseToChannel(CollChan, CollResp);
         }
 

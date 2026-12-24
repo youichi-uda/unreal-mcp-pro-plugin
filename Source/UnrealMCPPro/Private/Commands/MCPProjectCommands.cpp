@@ -155,41 +155,6 @@ void FMCPProjectCommands::Register(TSharedRef<FMCPCommandRouter> Router)
     }));
 
     // -------------------------------------------------------------------------
-    // list_plugins
-    // -------------------------------------------------------------------------
-    Router->Register(TEXT("list_plugins"), FMCPCommandHandler::CreateLambda(
-        [](const TSharedPtr<FJsonObject>& Params) -> TSharedPtr<FJsonObject>
-    {
-        const bool bEnabledOnly = GetBool(Params, TEXT("enabled_only"), true);
-
-        TArray<TSharedPtr<FJsonValue>> PluginArray;
-
-        TArray<TSharedRef<IPlugin>> Plugins = bEnabledOnly
-            ? IPluginManager::Get().GetEnabledPlugins()
-            : IPluginManager::Get().GetDiscoveredPlugins();
-
-        for (const TSharedRef<IPlugin>& Plugin : Plugins)
-        {
-            const FPluginDescriptor& Desc = Plugin->GetDescriptor();
-            TSharedPtr<FJsonObject> P = MakeShared<FJsonObject>();
-            P->SetStringField(TEXT("name"),         Plugin->GetName());
-            P->SetStringField(TEXT("friendly_name"),Desc.FriendlyName);
-            P->SetStringField(TEXT("version"),      FString::Printf(TEXT("%d"), Desc.Version));
-            P->SetStringField(TEXT("description"),  Desc.Description);
-            P->SetStringField(TEXT("category"),     Desc.Category);
-            P->SetStringField(TEXT("base_dir"),     Plugin->GetBaseDir());
-            P->SetBoolField  (TEXT("enabled"),      Plugin->IsEnabled());
-            P->SetBoolField  (TEXT("engine_plugin"), Plugin->GetLoadedFrom() == EPluginLoadedFrom::Engine);
-            PluginArray.Add(MakeShared<FJsonValueObject>(P));
-        }
-
-        TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-        Data->SetArrayField (TEXT("plugins"), PluginArray);
-        Data->SetNumberField(TEXT("count"),   PluginArray.Num());
-        return SuccessWithData(Data);
-    }));
-
-    // -------------------------------------------------------------------------
     // get_engine_version
     // -------------------------------------------------------------------------
     Router->Register(TEXT("get_engine_version"), FMCPCommandHandler::CreateLambda(

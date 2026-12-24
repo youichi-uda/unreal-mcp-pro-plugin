@@ -373,58 +373,30 @@ void FMCPRenderingCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 
         if (FlagName.IsEmpty()) throw std::runtime_error("flag is required (e.g. 'PostProcessing', 'Bloom', 'AO', 'ScreenSpaceReflections')");
 
-        // Apply to all visible viewport clients
+        // Short names that this tool has always taken
+        static const TMap<FString, FString> Short = {
+            { TEXT("AO"), TEXT("AmbientOcclusion") }, { TEXT("SSR"), TEXT("ScreenSpaceReflections") }, { TEXT("Shadows"), TEXT("DynamicShadows") },
+            { TEXT("AA"), TEXT("AntiAliasing") }, { TEXT("Terrain"), TEXT("Landscape") }, { TEXT("Brush"), TEXT("Brushes") } };
+        const FString* Full = Short.Find(FlagName);
+        const int32 Index = FEngineShowFlags::FindIndexByName(Full ? **Full : *FlagName);
+        if (Index == INDEX_NONE)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("There is no show flag '%s' (e.g. Bloom, Fog, Grid, Collision, Lighting). Nothing was changed"), *FlagName)));
+
+        // The flag of every viewport itself. The console command of the same name is for the game, not for the viewports
+        int32 Viewports = 0;
         for (FEditorViewportClient* Client : GEditor->GetAllViewportClients())
         {
             if (!Client) continue;
-            FEngineShowFlags& ShowFlags = Client->EngineShowFlags;
-
-            // Map flag names to ShowFlags setters
-            bool bFound = true;
-            if      (FlagName == TEXT("PostProcessing"))           ShowFlags.SetPostProcessing(bEnabled);
-            else if (FlagName == TEXT("Bloom"))                    ShowFlags.SetBloom(bEnabled);
-            else if (FlagName == TEXT("AmbientOcclusion") ||
-                     FlagName == TEXT("AO"))                       ShowFlags.SetAmbientOcclusion(bEnabled);
-            else if (FlagName == TEXT("ScreenSpaceReflections") ||
-                     FlagName == TEXT("SSR"))                      ShowFlags.SetScreenSpaceReflections(bEnabled);
-            else if (FlagName == TEXT("Fog"))                      ShowFlags.SetFog(bEnabled);
-            // AtmosphericFog show flag removed in UE 5.7
-            else if (FlagName == TEXT("DynamicShadows") ||
-                     FlagName == TEXT("Shadows"))                  ShowFlags.SetDynamicShadows(bEnabled);
-            else if (FlagName == TEXT("ContactShadows"))           ShowFlags.SetContactShadows(bEnabled);
-            else if (FlagName == TEXT("MotionBlur"))               ShowFlags.SetMotionBlur(bEnabled);
-            else if (FlagName == TEXT("AntiAliasing") ||
-                     FlagName == TEXT("AA"))                       ShowFlags.SetAntiAliasing(bEnabled);
-            else if (FlagName == TEXT("Decals"))                   ShowFlags.SetDecals(bEnabled);
-            else if (FlagName == TEXT("Particles"))                ShowFlags.SetParticles(bEnabled);
-            else if (FlagName == TEXT("StaticMeshes"))             ShowFlags.SetStaticMeshes(bEnabled);
-            else if (FlagName == TEXT("SkeletalMeshes"))           ShowFlags.SetSkeletalMeshes(bEnabled);
-            else if (FlagName == TEXT("Terrain"))                  ShowFlags.SetLandscape(bEnabled);
-            else if (FlagName == TEXT("BSP"))                      ShowFlags.SetBSP(bEnabled);
-            else if (FlagName == TEXT("Paper2DSprites"))           ShowFlags.SetPaper2DSprites(bEnabled);
-            else if (FlagName == TEXT("Lighting"))                 ShowFlags.SetLighting(bEnabled);
-            else if (FlagName == TEXT("GlobalIllumination"))       ShowFlags.SetGlobalIllumination(bEnabled);
-            else if (FlagName == TEXT("Wireframe"))                ShowFlags.SetWireframe(bEnabled);
-            else if (FlagName == TEXT("Brush"))                    ShowFlags.SetBrushes(bEnabled);
-            else if (FlagName == TEXT("Navigation"))               ShowFlags.SetNavigation(bEnabled);
-            else
-            {
-                bFound = false;
-            }
-
-            if (!bFound)
-            {
-                // Try via console command with ShowFlag prefix
-                UWorld* World = GetEditorWorld();
-                GEditor->Exec(World, *FString::Printf(TEXT("ShowFlag.%s %d"), *FlagName, bEnabled ? 1 : 0));
-            }
-
+            Client->EngineShowFlags.SetSingleFlag(Index, bEnabled);
             Client->Invalidate();
+            ++Viewports;
         }
+        if (!Viewports) throw std::runtime_error("No editor viewport is open, so there is nothing to change");
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("flag"),    FlagName);
         Data->SetBoolField  (TEXT("enabled"), bEnabled);
+        Data->SetNumberField(TEXT("viewports"), (double)Viewports);
         return SuccessWithData(Data);
     }));
 }
