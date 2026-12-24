@@ -243,6 +243,11 @@ void FMCPAICommands::Register(TSharedRef<FMCPCommandRouter> Router)
             if (!Problem.IsEmpty()) throw std::runtime_error(TCHAR_TO_UTF8(*(Problem + TEXT(". No node was added"))));
         }
 
+        // A tree without nodes has only the root to offer; the graph that shows it is not made for a call that fails
+        const bool bAsksRoot = ParentKey.IsEmpty() || ParentKey.Equals(TEXT("Root"), ESearchCase::IgnoreCase);
+        if (!BT->BTGraph && !BT->RootNode && (!bAsksRoot || bSubNode))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has no nodes yet. Add a composite under Root first"), *TreePath)));
+
         FScopedTransaction Transaction(NSLOCTEXT("MCP", "AddBTNode", "MCP Add Behavior Tree Node"));
         UBehaviorTreeGraph* Graph = EnsureGraph(BT);
 

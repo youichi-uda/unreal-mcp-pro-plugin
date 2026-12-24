@@ -190,10 +190,15 @@ namespace MCPBPGraph
                 // Spawn Actor, Create Widget, Format Text...: the class, table or format decides which other pins there are.
                 // Nobody can say before it is written whether they take the other values
                 const UEdGraphPin* Pin = FindPin(N, FString(*Pair.Key), EGPD_Input);
-                if (Why.IsEmpty() && Pin && Values->Values.Num() > 1 && !N->IsA<UK2Node_CallFunction>())
+                if (Why.IsEmpty() && Pin && Values->Values.Num() > 1)
                 {
                     const FName Kind = Pin->PinType.PinCategory;
-                    if (Kind == UEdGraphSchema_K2::PC_Class || Kind == UEdGraphSchema_K2::PC_SoftClass || Kind == UEdGraphSchema_K2::PC_Object || Kind == UEdGraphSchema_K2::PC_Text)
+                    bool bDecides = false;
+                    for (const UClass* C = N->GetClass(); C && !bDecides; C = C->GetSuperClass())
+                        bDecides = (C->GetName() == TEXT("K2Node_ConstructObjectFromClass") && Kind == UEdGraphSchema_K2::PC_Class)
+                            || (C->GetName() == TEXT("K2Node_GetDataTableRow") && Kind == UEdGraphSchema_K2::PC_Object)
+                            || (C->GetName() == TEXT("K2Node_FormatText") && Pin->PinName == TEXT("Format"));
+                    if (bDecides)
                         Why = FString::Printf(TEXT("pin '%s' can change the other pins of this node: set it in a call of its own, and then the others"), *FString(*Pair.Key));
                 }
                 if (!Why.IsEmpty()) Errors.Add(Why);

@@ -123,6 +123,14 @@ namespace MCPPropertyUtils
         return !Named.IsEmpty() && !Named.Equals(TEXT("None"), ESearchCase::IgnoreCase) && !Named.Equals(TEXT("null"), ESearchCase::IgnoreCase);
     }
 
+    /** Runs Look on what the converter makes of the value; false if it makes nothing of it. */
+    static bool WithConverted(FProperty* Prop, const TSharedPtr<FJsonValue>& Value, TFunctionRef<bool(const void*)> Look)
+    {
+        void* Made = Prop->AllocateAndInitializeValue();
+        ON_SCOPE_EXIT { Prop->DestroyAndFreeValue(Made); };
+        return FJsonObjectConverter::JsonValueToUProperty(Value, Prop, Made, 0, 0) && Look(Made);
+    }
+
     /**
      * Is a reference empty although an object was named? The engine clears it when there is no such object and calls that read.
      * Soft references keep the path they were given.
@@ -157,16 +165,28 @@ namespace MCPPropertyUtils
         }
         if (const FMapProperty* Map = CastField<FMapProperty>(Prop))
         {
-            if (!Value->TryGetObject(Object) || !Object || !Map->ValueProp->IsA<FObjectPropertyBase>()) return false;
-            // The entries of a map have no order: is one of them empty that nobody asked to be empty?
-            const FObjectPropertyBase* Ref = CastField<FObjectPropertyBase>(Map->ValueProp);
-            if (Ref->IsA<FSoftObjectProperty>() || Ref->IsA<FLazyObjectProperty>()) return false;
-            int32 MayBeEmpty = 0, Empty = 0;
-            for (const auto& Pair : (*Object)->Values) if (!NamesObject(Pair.Value)) ++MayBeEmpty;
+            if (!Value->TryGetObject(Object) || !Object) return false;
             FScriptMapHelper Helper(Map, ValuePtr);
-            for (int32 i = 0; i < Helper.GetMaxIndex(); ++i)
-                if (Helper.IsValidIndex(i) && !Ref->GetObjectPropertyValue(Helper.GetValuePtr(i))) ++Empty;
-            return Empty > MayBeEmpty;
+            for (const auto& Pair : (*Object)->Values)
+            {
+                const TSharedPtr<FJsonValue> Key = MakeShared<FJsonValueString>(FString(*Pair.Key));
+                const bool bLost = WithConverted(Map->KeyProp, Key, [&](const void* Made)
+                {
+                    if (NamesNoObject(Map->KeyProp, Made, Key)) return true;
+                    const uint8* There = Helper.FindValueFromHash(Made);
+                    return There && NamesNoObject(Map->ValueProp, There, Pair.Value);
+                });
+                if (bLost) return true;
+            }
+            return false;
+        }
+        if (const FSetProperty* Set = CastField<FSetProperty>(Prop))
+        {
+            // A set has no order, so each value is read once more
+            if (!Value->TryGetArray(Items) || !Items) return false;
+            for (const TSharedPtr<FJsonValue>& Item : *Items)
+                if (Item.IsValid() && WithConverted(Set->ElementProp, Item, [&](const void* Made) { return NamesNoObject(Set->ElementProp, Made, Item); })) return true;
+            return false;
         }
         const FObjectPropertyBase* Ref = CastField<FObjectPropertyBase>(Prop);
         if (!Ref || Ref->IsA<FSoftObjectProperty>() || Ref->IsA<FLazyObjectProperty>()) return false;
@@ -406,7 +426,7 @@ namespace MCPPropertyUtils
             {
                 const int32 End = UntilQuote(After + 2);
                 int32 Next = End + 1;
-                while (Next < Bytes.Num() && (Bytes[Next] == ',' || Bytes[Next] == ' ')) ++Next;
+                while (Next < Bytes.Num() && (Bytes[Next] == ',' || Bytes[Next] == ' ' || Bytes[Next] == '\t' || Bytes[Next] == '\r' || Bytes[Next] == '\n')) ++Next;
                 // A line that only connects two of them has nothing behind the name
                 const bool bRecord = Next > End + 1 && Next < Bytes.Num() && Bytes[Next] == '"';
                 const FString Type = bRecord ? TextAt(Next + 1, UntilQuote(Next + 1)) : FString();
@@ -426,12 +446,40 @@ namespace MCPPropertyUtils
         if (Value->Type != EJson::String || Prop->IsA<FStrProperty>() || Prop->IsA<FNameProperty>() || Prop->IsA<FTextProperty>()) return Value;
         const FString Json = Value->AsString().TrimStartAndEnd();
         TSharedPtr<FJsonValue> Parsed;
-        if (Json.StartsWith(TEXT("[")) || Json.StartsWith(TEXT("{")))
+        if (!Json.StartsWith(TEXT("[")) && !Json.StartsWith(TEXT("{"))) return Value;
+        TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+        if (!FJsonSerializer::Deserialize(Reader, Parsed) || !Parsed.IsValid()) return Value;
+
+        // An object keeps one of two names that differ only in case, so the text itself is looked at
+        TArray<TSet<FString>> Names;
+        TSharedRef<TJsonReader<>> Again = TJsonReaderFactory<>::Create(Json);
+        EJsonNotation Kind;
+        bool bInList = false;
+        TArray<bool> Lists;
+        while (Again->ReadNext(Kind))
         {
-            TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
-            if (FJsonSerializer::Deserialize(Reader, Parsed) && Parsed.IsValid()) return Parsed;
+            const bool bEnd = Kind == EJsonNotation::ObjectEnd || Kind == EJsonNotation::ArrayEnd;
+            if (!bEnd && !bInList && Names.Num())
+            {
+                bool bThere = false;
+                const FString Name(*Again->GetIdentifier());
+                Names.Last().Add(Name.ToLower(), &bThere);
+                if (bThere) throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("'%s' is there twice (upper and lower case are the same here)"), *Name)));
+            }
+            if (bEnd)
+            {
+                Names.Pop();
+                Lists.Pop();
+                bInList = Lists.Num() && Lists.Last();
+            }
+            else if (Kind == EJsonNotation::ObjectStart || Kind == EJsonNotation::ArrayStart)
+            {
+                Names.AddDefaulted();
+                bInList = Kind == EJsonNotation::ArrayStart;
+                Lists.Add(bInList);
+            }
         }
-        return Value;
+        return Parsed;
     }
 
     /** Writes the value; may leave a part of it behind when it fails. */
@@ -523,13 +571,22 @@ namespace MCPPropertyUtils
 
         FProperty* const OuterProp = Prop;
         void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(Obj);
+        TSharedPtr<FJsonValue> Plain;
+        try { Plain = FromText(Prop, Value); }
+        catch (const std::exception& E)
+        {
+            OutError = FString::Printf(TEXT("%s: %s. The old value was kept"), *Name, UTF8_TO_TCHAR(E.what()));
+            return false;
+        }
         // Wrapper structs such as FValueOrBBKey_Float (BT node values in 5.5+): a plain number/bool/string
         // sets their DefaultValue member.
         if (FStructProperty* SP = CastField<FStructProperty>(Prop))
         {
             FProperty* Inner = SP->Struct->FindPropertyByName(TEXT("DefaultValue"));
-            const bool bScalarJson = Value->Type == EJson::Number || Value->Type == EJson::Boolean
-                || (Value->Type == EJson::String && !Value->AsString().StartsWith(TEXT("(")));
+            // "[Boss] hello" is a text and no list
+            if (Inner && Plain->Type == EJson::Array && Inner->IsA<FStrProperty>()) Plain = Value;
+            const bool bScalarJson = Plain->Type == EJson::Number || Plain->Type == EJson::Boolean
+                || (Plain->Type == EJson::String && !Plain->AsString().StartsWith(TEXT("(")));
             if (Inner && bScalarJson)
             {
                 Prop = Inner;
@@ -543,7 +600,6 @@ namespace MCPPropertyUtils
         bool bOk = false;
         try
         {
-            const TSharedPtr<FJsonValue> Plain = FromText(Prop, Value);
             bOk = WriteValue(Obj, Prop, New, Plain, Reason) && !NamesNoObject(Prop, New, Plain);
         }
         catch (const std::exception& E)
