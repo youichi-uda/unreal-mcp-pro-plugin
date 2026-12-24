@@ -16,7 +16,37 @@
 #include "HAL/FileManager.h"
 #include "Exporters/Exporter.h"
 #include "UObject/UObjectGlobals.h"
+#include "UObject/ObjectRedirector.h"
 #include <stdexcept>
+
+// "/Game/A/M", "/Game/A/M.M" or a copied reference "/Script/Engine.Material'/Game/A/M.M'". Asking the registry
+// for "/Game/A/M" as it is finds the package M, not the asset in it, as soon as that is loaded.
+static FAssetData FindAsset(const FString& Given)
+{
+    const FString Path = FPackageName::ExportTextPathToObjectPath(Given);
+    const FString Short = FPackageName::GetShortName(Path);
+    const bool bPackage = !Short.Contains(TEXT("."));
+    IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
+    const auto IsAsset = [](const FAssetData& AD) { return AD.IsValid() && AD.AssetClassPath != UPackage::StaticClass()->GetClassPathName(); };
+
+    FAssetData AD = Registry.GetAssetByObjectPath(FSoftObjectPath(bPackage ? Path + TEXT(".") + Short : Path));
+    if (IsAsset(AD)) return AD;
+    if (bPackage)
+    {
+        TArray<FAssetData> Found;
+        Registry.GetAssetsByPackageName(FName(*Path), Found);
+        for (const FAssetData& F : Found)
+            if (IsAsset(F)) return F;
+    }
+    return FAssetData();
+}
+
+static FAssetData RequireAsset(const FString& Given)
+{
+    const FAssetData AD = FindAsset(Given);
+    if (AD.IsValid()) return AD;
+    throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Asset not found: %s"), *Given)));
+}
 
 void FMCPAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
 {
@@ -81,22 +111,7 @@ void FMCPAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString AssetPath = GetStr(Params, TEXT("asset"), GetStr(Params, TEXT("asset_path"), TEXT("")));
         if (AssetPath.IsEmpty()) throw std::runtime_error("asset is required");
 
-        IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
-
-        // Try by object path first
-        FSoftObjectPath SOP(AssetPath);
-        FAssetData AD = Registry.GetAssetByObjectPath(SOP);
-
-        if (!AD.IsValid())
-        {
-            // Try by package name
-            TArray<FAssetData> Found;
-            Registry.GetAssetsByPackageName(FName(*AssetPath), Found);
-            if (Found.Num() > 0) AD = Found[0];
-        }
-
-        if (!AD.IsValid())
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Asset not found: %s"), *AssetPath)));
+        const FAssetData AD = RequireAsset(AssetPath);
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("name"),        AD.AssetName.ToString());
@@ -195,13 +210,7 @@ void FMCPAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (OutputPath.IsEmpty()) throw std::runtime_error("output_path is required");
 
         // Load the asset
-        FSoftObjectPath SOP(AssetPath);
-        UObject* Asset = SOP.TryLoad();
-        if (!Asset)
-        {
-            // Try by package path
-            Asset = LoadObject<UObject>(nullptr, *AssetPath);
-        }
+        UObject* Asset = RequireAsset(AssetPath).GetAsset();
         if (!Asset)
             throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Could not load asset: %s"), *AssetPath)));
 
@@ -232,23 +241,23 @@ void FMCPAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         const FString AssetPath = GetStr(Params, TEXT("asset"), GetStr(Params, TEXT("asset_path"), TEXT("")));
         if (AssetPath.IsEmpty()) throw std::runtime_error("asset is required");
 
-        IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
+        const FAssetData AD = RequireAsset(AssetPath);
 
-        FSoftObjectPath SOP(AssetPath);
-        FAssetData AD = Registry.GetAssetByObjectPath(SOP);
-        if (!AD.IsValid())
-        {
-            TArray<FAssetData> Found;
-            Registry.GetAssetsByPackageName(FName(*AssetPath), Found);
-            if (Found.Num() > 0) AD = Found[0];
-        }
-        if (!AD.IsValid())
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Asset not found: %s"), *AssetPath)));
+        TArray<FName> Users;
+        FAssetRegistryModule::GetRegistry().GetReferencers(AD.PackageName, Users);
 
         TArray<FAssetData> ToDelete = { AD };
+        // no dialog may open: nobody is there to close it
+        TGuardValue<bool> Unattended(GIsRunningUnattendedScript, true);
         const int32 Deleted = ObjectTools::DeleteAssets(ToDelete, /*bShowConfirmation=*/false);
         if (Deleted == 0)
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to delete asset: %s"), *AssetPath)));
+        {
+            Users.Remove(AD.PackageName);
+            FString Why = TEXT("It is open or in use, or cannot be written; get_output_log may tell more");
+            if (Users.Num() > 0)
+                Why = TEXT("It is used by ") + FString::JoinBy(Users, TEXT(", "), [](const FName& N) { return N.ToString(); });
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s was not deleted. %s"), *AssetPath, *Why)));
+        }
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("deleted"), AssetPath);
@@ -272,18 +281,7 @@ void FMCPAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
         if (AssetPath.IsEmpty()) throw std::runtime_error("asset is required");
         if (NewName.IsEmpty() && NewPath.IsEmpty()) throw std::runtime_error("new_name or new_path is required");
 
-        IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
-
-        FSoftObjectPath SOP(AssetPath);
-        FAssetData AD = Registry.GetAssetByObjectPath(SOP);
-        if (!AD.IsValid())
-        {
-            TArray<FAssetData> Found;
-            Registry.GetAssetsByPackageName(FName(*AssetPath), Found);
-            if (Found.Num() > 0) AD = Found[0];
-        }
-        if (!AD.IsValid())
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Asset not found: %s"), *AssetPath)));
+        const FAssetData AD = RequireAsset(AssetPath);
 
         FAssetToolsModule& AssetToolsModule = FModuleManager::GetModuleChecked<FAssetToolsModule>("AssetTools");
         IAssetTools& AssetTools = AssetToolsModule.Get();
@@ -304,16 +302,38 @@ void FMCPAssetCommands::Register(TSharedRef<FMCPCommandRouter> Router)
             TargetAssetName   = NewName;
         }
 
-        TArray<FAssetRenameData> RenameData;
-        RenameData.Add(FAssetRenameData(AD.GetAsset(), TargetPackagePath, TargetAssetName));
+        const FString Target = TargetPackagePath / TargetAssetName;
+        FText Reason;
+        if (!FPackageName::IsValidLongPackageName(Target, /*bIncludeReadOnlyRoots=*/false, &Reason))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s cannot be the new path: %s"), *Target, *Reason.ToString())));
+        if (Target.Equals(AD.PackageName.ToString()))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s has this name already"), *Target)));
+        if (!FName::IsValidXName(TargetAssetName, INVALID_OBJECTNAME_CHARACTERS, &Reason))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s cannot be the name: %s"), *TargetAssetName, *Reason.ToString())));
+        const FAssetData There = FindAsset(Target);
+        if (There.IsValid() && There.PackageName != AD.PackageName && !There.IsRedirector())
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("There is something at %s already"), *Target)));
 
-        const bool bSuccess = AssetTools.RenameAssets(RenameData);
-        if (!bSuccess)
-            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Failed to rename asset: %s"), *AssetPath)));
+        UObject* Asset = AD.GetAsset();
+        if (!Asset)
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(TEXT("Could not load asset: %s"), *AssetPath)));
+        const FString OldPath = Asset->GetPathName();
+
+        TArray<FAssetRenameData> RenameData;
+        RenameData.Add(FAssetRenameData(Asset, TargetPackagePath, TargetAssetName));
+
+        // no dialog may open: nobody is there to close it
+        TGuardValue<bool> Unattended(GIsRunningUnattendedScript, true);
+        if (!AssetTools.RenameAssets(RenameData))
+            throw std::runtime_error(TCHAR_TO_UTF8(*FString::Printf(
+                TEXT("Failed to rename asset: %s. get_output_log tells why (LogAssetTools). An asset that C++ classes or project settings point to cannot be renamed from here"), *AssetPath)));
 
         TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("original_path"),  AssetPath);
-        Data->SetStringField(TEXT("new_package"),    TargetPackagePath / TargetAssetName);
+        Data->SetStringField(TEXT("new_package"),    Target);
+        // what still points to the old place is sent on by this
+        if (FindObject<UObjectRedirector>(nullptr, *OldPath))
+            Data->SetBoolField(TEXT("redirector_left"), true);
         return SuccessWithData(Data);
     }));
 }
